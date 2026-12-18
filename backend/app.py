@@ -1,0 +1,306 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import mimetypes
+from pathlib import Path
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from backend.config import Settings
+from backend.devices.android import AndroidProvider
+from backend.devices.ios import IOSProvider
+from backend.devices.mock import MockIOSProvider
+from backend.devices.registry import DeviceRegistry
+from backend.errors import DeviceError
+from backend.folder_picker import pick_folder
+from backend.models import (
+    AppSettings,
+    DeviceInfo,
+    Health,
+    MediaItem,
+    MediaKind,
+    MediaPage,
+    PairResult,
+    SaveJobProgress,
+    SaveRequest,
+)
+from backend.save_service import SaveJobManager
+from backend.settings_store import SettingsStore
+
+settings = Settings.from_env()
+
+
+def build_registry() -> DeviceRegistry:
+    providers = [MockIOSProvider()] if settings.mock_mode else [IOSProvider()]
+    providers.append(AndroidProvider())
+    return DeviceRegistry(providers)
+
+
+registry = build_registry()
+settings_store = SettingsStore()
+save_manager = SaveJobManager(registry, settings_store)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    yield
+
+
+app = FastAPI(
+    title="PhoneSync",
+    version="0.3.0-stage-c",
+    description="Local-first iPhone photo browser. Stage C: save / download.",
+    lifespan=lifespan,
+)
+
+# Stage A is loopback-only. The React dev server (Stage B) runs on localhost.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:8765",
+        "http://127.0.0.1:8765",
+    ],
+    allow_methods=["GET", "POST"],
+    allow_headers=["*"],
+)
+
+
+@app.exception_handler(DeviceError)
+async def device_error_handler(_: Request, exc: DeviceError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status_code, content={"error": exc.payload()})
+
+
+FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+
+
+@app.get("/", include_in_schema=False)
+async def root():
+    index = FRONTEND_DIST / "index.html"
+    if index.is_file():
+        return FileResponse(index)
+    return {
+        "app": "PhoneSync",
+        "stage": "C — save / download",
+        "mock_mode": settings.mock_mode,
+        "next": "Frontend build not found. Run the one-command launcher, which builds it.",
+        "links": {
+            "health": "/api/health",
+            "devices": "/api/devices",
+            "device_events": "/api/devices/events",
+            "api_docs": "/docs",
+        },
+    }
+
+
+@app.get("/api/health", response_model=Health)
+async def health() -> Health:
+    return Health(mock_mode=settings.mock_mode)
+
+
+@app.get("/api/devices", response_model=list[DeviceInfo])
+async def list_devices() -> list[DeviceInfo]:
+    return await registry.list_devices()
+
+
+@app.post("/api/devices/{device_id}/pair", response_model=PairResult)
+async def pair_device(device_id: str) -> PairResult:
+    """Start pairing. On first use the iPhone shows Trust / Don't Trust."""
+    return PairResult(device=await registry.pair(device_id))
+
+
+@app.get("/api/devices/{device_id}/photos", response_model=MediaPage)
+async def list_photos(
+    device_id: str,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=200, ge=1, le=20000),
+    kind: MediaKind | None = None,
+    refresh: bool = False,
+) -> MediaPage:
+    return await registry.media_page(
+        device_id,
+        offset=offset,
+        limit=limit,
+        kind=kind,
+        refresh=refresh,
+    )
+
+
+@app.get("/api/devices/{device_id}/photos/{item_id}/thumbnail")
+async def photo_thumbnail(
+    device_id: str, item_id: str, size: int = Query(default=400, ge=64, le=800)
+) -> Response:
+    item = await registry.get_item(device_id, item_id)
+    data = await registry.media.thumbnail(device_id, item, size)
+    return Response(
+        content=data,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/api/devices/{device_id}/photos/{item_id}/preview")
+async def photo_preview(device_id: str, item_id: str, request: Request):
+    item = await registry.get_item(device_id, item_id)
+    if item.kind == MediaKind.VIDEO:
+        return await _video_response(device_id, item, request)
+    data = await registry.media.preview(device_id, item)
+    return Response(
+        content=data,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def _video_response(device_id: str, item: MediaItem, request: Request) -> StreamingResponse:
+    """Stream a video from the phone with HTTP Range support for seeking."""
+    total = item.size_bytes
+    range_header = request.headers.get("range", "")
+    start, end = 0, total - 1
+    status = 200
+    if range_header.startswith("bytes="):
+        spec = range_header.removeprefix("bytes=").split(",", 1)[0]
+        start_s, _, end_s = spec.partition("-")
+        if start_s:
+            start = int(start_s)
+            end = int(end_s) if end_s else total - 1
+        elif end_s:  # suffix range: last N bytes
+            start = max(total - int(end_s), 0)
+        end = min(end, total - 1)
+        if start > end:
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{total}"})
+        status = 206
+    length = end - start + 1
+    provider = registry.provider_for(device_id)
+    media_type = mimetypes.guess_type(item.name)[0] or "video/quicktime"
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(length),
+        "Cache-Control": "no-store",
+    }
+    if status == 206:
+        headers["Content-Range"] = f"bytes {start}-{end}/{total}"
+    return StreamingResponse(
+        provider.stream_file(device_id, item.path, start, length),
+        status_code=status,
+        media_type=media_type,
+        headers=headers,
+    )
+
+
+@app.get("/api/settings", response_model=AppSettings)
+async def get_settings() -> AppSettings:
+    return AppSettings(**settings_store.load())
+
+
+@app.post("/api/pick-folder")
+async def pick_folder_endpoint() -> dict[str, object]:
+    path = await pick_folder()
+    return {"path": path, "cancelled": path is None}
+
+
+@app.post("/api/open-folder")
+async def open_folder(payload: dict) -> dict[str, object]:
+    """Open a folder in Finder/Explorer (used after a save completes)."""
+    import subprocess
+    import sys
+
+    raw = str(payload.get("path") or "")
+    folder = Path(raw).expanduser()
+    if not folder.is_absolute() or not folder.is_dir():
+        raise DeviceError(
+            "folder_not_found",
+            "That folder does not exist on this computer.",
+            action="Check the path, or save again to create it.",
+            status_code=404,
+        )
+    command = (
+        ["open", str(folder)]
+        if sys.platform == "darwin"
+        else ["explorer", str(folder)]
+        if sys.platform.startswith("win")
+        else ["xdg-open", str(folder)]
+    )
+    try:
+        subprocess.Popen(command)
+    except OSError as exc:
+        raise DeviceError(
+            "open_folder_failed",
+            "PhoneSync could not open that folder.",
+            action=f"Open it manually: {folder}",
+            status_code=501,
+        ) from exc
+    return {"opened": str(folder)}
+
+
+@app.post("/api/devices/{device_id}/save", response_model=SaveJobProgress)
+async def start_save(device_id: str, request: SaveRequest) -> SaveJobProgress:
+    return await save_manager.start(device_id, request)
+
+
+@app.get("/api/save-jobs/{job_id}", response_model=SaveJobProgress)
+async def save_job_progress(job_id: str) -> SaveJobProgress:
+    return save_manager.get(job_id)
+
+
+@app.post("/api/save-jobs/{job_id}/cancel", response_model=SaveJobProgress)
+async def cancel_save_job(job_id: str) -> SaveJobProgress:
+    return save_manager.cancel(job_id)
+
+
+@app.get("/api/devices/events")
+async def device_events(request: Request) -> StreamingResponse:
+    """Server-sent events for plug / unplug / trust-state changes.
+
+    Polling usbmux every two seconds is deliberately boring and reliable on
+    Windows, macOS and Linux; the stream only emits when the visible state
+    actually changes.
+    """
+
+    async def stream() -> AsyncIterator[str]:
+        last_payload: str | None = None
+        while not await request.is_disconnected():
+            try:
+                devices = await registry.list_devices()
+                payload_obj: dict[str, object] = {
+                    "devices": [device.model_dump(mode="json") for device in devices]
+                }
+            except DeviceError as exc:
+                payload_obj = {"devices": [], "error": exc.payload()}
+            payload = json.dumps(payload_obj, separators=(",", ":"), sort_keys=True)
+            if payload != last_payload:
+                last_payload = payload
+                yield f"event: devices\ndata: {payload}\n\n"
+            else:
+                yield ": keep-alive\n\n"
+            await asyncio.sleep(2)
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+if (FRONTEND_DIST / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
+
+
+def main() -> None:
+    import uvicorn
+
+    print(f"PhoneSync: http://{settings.host}:{settings.port}")
+    if settings.mock_mode:
+        print("Mock mode is ON (PHONESYNC_MOCK=1) — no real phone will be read.")
+    uvicorn.run(app, host=settings.host, port=settings.port)
+
+
+if __name__ == "__main__":
+    main()

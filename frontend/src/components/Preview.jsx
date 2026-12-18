@@ -1,0 +1,142 @@
+import { useCallback, useEffect, useState } from "react";
+import { ChevronLeft, ChevronRight, Download, Loader2, Sparkles, X } from "lucide-react";
+import { formatBytes, formatDate, previewUrl } from "../lib.js";
+
+export default function Preview({ deviceId, items, index, onClose, onNavigate, onSave }) {
+  const item = items[index];
+  const [loaded, setLoaded] = useState(false);
+
+  const prev = useCallback(() => onNavigate(Math.max(index - 1, 0)), [index, onNavigate]);
+  const next = useCallback(
+    () => onNavigate(Math.min(index + 1, items.length - 1)),
+    [index, items.length, onNavigate],
+  );
+
+  useEffect(() => setLoaded(false), [item?.id]);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === "Escape") onClose();
+      if (e.key === "ArrowLeft") prev();
+      if (e.key === "ArrowRight") next();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose, prev, next]);
+
+  // Preload neighbours so arrow-key browsing feels instant.
+  useEffect(() => {
+    for (const neighbour of [items[index - 1], items[index + 1]]) {
+      if (neighbour && neighbour.kind !== "video") {
+        const img = new Image();
+        img.src = previewUrl(deviceId, neighbour.id);
+      }
+    }
+  }, [deviceId, items, index]);
+
+  if (!item) return null;
+  const totalSize = item.size_bytes + (item.companion_size_bytes || 0);
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Preview ${item.name}`}
+      className="fade-in fixed inset-0 z-50 flex flex-col bg-black/88 backdrop-blur-2xl"
+      onClick={onClose}
+    >
+      <header
+        className="flex items-center gap-3 px-5 py-4 text-white"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="min-w-0 flex-1">
+          <p className="flex items-center gap-2 truncate text-[15px] font-semibold">
+            {item.name}
+            {item.kind === "live_photo" && (
+              <span className="flex shrink-0 items-center gap-1 rounded-full bg-white/15 px-2 py-0.5 text-[11px] font-semibold">
+                <Sparkles size={11} /> Live Photo
+              </span>
+            )}
+          </p>
+          <p className="truncate text-[13px] text-white/60">
+            {formatDate(item.modified_at)} · {formatBytes(totalSize)} · {item.folder}
+          </p>
+        </div>
+        <span className="shrink-0 text-[13px] font-medium text-white/60 tabular-nums">
+          {(index + 1).toLocaleString()} of {items.length.toLocaleString()}
+        </span>
+        {onSave && (
+          <button
+            type="button"
+            onClick={() => onSave(item)}
+            className="flex shrink-0 items-center gap-1.5 rounded-full bg-[#0a84ff] px-4 py-2 text-[13.5px] font-semibold text-white shadow-[0_6px_20px_rgba(10,132,255,0.45)] transition hover:bg-[#0077ed] focus-visible:ring-2 focus-visible:ring-white"
+          >
+            <Download size={15} /> Save
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close preview"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/12 text-white transition hover:bg-white/22 focus-visible:ring-2 focus-visible:ring-white"
+        >
+          <X size={18} />
+        </button>
+      </header>
+
+      <div className="relative flex min-h-0 flex-1 items-center justify-center px-16 pb-6">
+        {!loaded && item.kind !== "video" && (
+          <Loader2 className="absolute animate-spin text-white/70" size={34} />
+        )}
+        {item.kind === "video" ? (
+          <video
+            key={item.id}
+            src={previewUrl(deviceId, item.id)}
+            controls
+            autoPlay
+            playsInline
+            onClick={(e) => e.stopPropagation()}
+            className="rise-in max-h-full max-w-full rounded-[16px] shadow-2xl"
+          />
+        ) : (
+          <img
+            key={item.id}
+            src={previewUrl(deviceId, item.id)}
+            alt={item.name}
+            draggable={false}
+            onLoad={() => setLoaded(true)}
+            onClick={(e) => e.stopPropagation()}
+            className={`rise-in max-h-full max-w-full rounded-[16px] object-contain shadow-2xl transition-opacity duration-300 ${
+              loaded ? "opacity-100" : "opacity-0"
+            }`}
+          />
+        )}
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            prev();
+          }}
+          disabled={index === 0}
+          aria-label="Previous"
+          className="absolute left-4 flex h-11 w-11 items-center justify-center rounded-full bg-white/12 text-white backdrop-blur-md transition hover:bg-white/22 focus-visible:ring-2 focus-visible:ring-white disabled:opacity-30"
+        >
+          <ChevronLeft size={22} />
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            next();
+          }}
+          disabled={index === items.length - 1}
+          aria-label="Next"
+          className="absolute right-4 flex h-11 w-11 items-center justify-center rounded-full bg-white/12 text-white backdrop-blur-md transition hover:bg-white/22 focus-visible:ring-2 focus-visible:ring-white disabled:opacity-30"
+        >
+          <ChevronRight size={22} />
+        </button>
+      </div>
+    </div>
+  );
+}

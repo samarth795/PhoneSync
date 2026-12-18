@@ -1,0 +1,191 @@
+# PhoneSync
+
+Local-first desktop app for browsing an iPhone's photos on your PC and saving
+selected photos/videos to a folder on the PC. Personal use only.
+
+**Current stage: C — save / download.**
+Stages A+B (USB detection, Trust pairing, DCIM listing, photo grid) are
+verified on a real iPhone 16 Pro Max with a 14,238-item library. Stage C
+adds multi-select saving with format options. Wi-Fi upload and polish are
+Stages D–E, each approved before it starts.
+
+## Run it (one command)
+
+### Windows (primary target)
+
+1. Install **Python 3.11 or newer** from python.org. Tick
+   “Add python.exe to PATH” during setup.
+2. Install Apple's **Apple Devices** app (or iTunes) from the Microsoft Store.
+   This provides the *Apple Mobile Device Service* that USB communication
+   goes through. Without it, PhoneSync will report that the Apple device
+   service is unreachable.
+3. Double-click **`run.bat`** in File Explorer — or from a terminal in this
+   folder:
+
+   ```bat
+   .\run.bat
+   ```
+
+   Note: double-clicking `run.bat` inside VS Code only opens it for editing.
+   In VS Code, use **Terminal → New Terminal** and run `.\run.bat` there. If
+   File Explorer also opens `.bat` files in VS Code, your `.bat` file
+   association was changed; the terminal command above still works.
+
+   The first run creates `.venv`, installs the exact dependencies from
+   `requirements.txt`, and starts the backend. Later runs reuse the venv.
+4. Open <http://127.0.0.1:8765> — the PhoneSync interface — and plug in the
+   iPhone with a cable. Unlock the phone and tap **Trust** if it asks; if
+   the app shows "Trust needed", click **Start pairing** and tap Trust.
+5. Your library appears as a date-grouped grid. Click any photo for a
+   full-size preview; arrow keys move between items, Esc closes. Videos
+   play in the preview with seeking.
+6. To save: click **Select**, tap photos (shift-click for a range, drag
+   across tiles, or use Select all / per-date select), then **Save**.
+   Choose the destination folder (Browse opens the native picker), folder
+   structure (one folder or Year/Month), and photo format — Original
+   HEIC, converted JPG, or Both. Live Photos can save still + video,
+   still only, or video only. Already-saved files are skipped by name +
+   size; progress, cancel and a completion summary are built in. Your
+   last folder and options are remembered in `settings.json`.
+   "Delete from iPhone after saving" is off by default and needs an
+   explicit confirmation — deleted files bypass Recently Deleted.
+
+### macOS / Linux
+
+```bash
+./run.sh
+```
+
+macOS needs nothing extra. Linux needs the `usbmuxd` package installed and
+running (`sudo systemctl start usbmuxd` on most distros).
+
+### No cable handy? Mock mode
+
+```bat
+run-mock.bat
+```
+
+```bash
+./run-mock.sh
+```
+
+Mock mode (`PHONESYNC_MOCK=1`) serves a clearly labelled fake iPhone with
+240 metadata items so the API — and later the UI — can be developed and
+tested without a phone. It never reads a real device.
+
+## Exact dependency installs (if you prefer doing it manually)
+
+```bat
+py -3 -m venv .venv
+.venv\Scripts\python.exe -m pip install --upgrade pip
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe -m backend.app
+```
+
+`requirements.txt` is:
+
+```text
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.32,<1.0
+pymobiledevice3>=10.0,<12.0
+Pillow>=10.0,<14.0
+pillow-heif>=0.18,<2.0
+```
+
+The React/Vite/Tailwind interface ships pre-built in `frontend/dist`, so
+Node is not required to run PhoneSync. To rebuild it after UI changes:
+`cd frontend && npm install && npm run build`.
+
+## API
+
+| Endpoint | What it does |
+|---|---|
+| `GET /api/health` | App + stage + mock-mode flag |
+| `GET /api/devices` | Detect iPhones over USB; reports `connected`, `trust_required`, `locked`, or `unavailable` with a plain-English next step |
+| `POST /api/devices/{id}/pair` | Start pairing — the phone shows **Trust This Computer?**; waits up to 90s for the tap |
+| `GET /api/devices/{id}/photos?offset=&limit=&kind=&refresh=` | Page through DCIM metadata, newest first. `kind` is `photo`, `video`, or `live_photo`. Live Photo pairs are one item with a `companion_path`. |
+| `GET /api/devices/events` | Server-sent events when devices plug/unplug or change trust state |
+| `GET /api/devices/{id}/photos/{item_id}/thumbnail?size=` | JPEG thumbnail. Fast path reads iOS's own thumbnail from `/PhotoData/Thumbnails/V2/DCIM/.../5005.JPG`; fallback decodes the original. RAM-cached only. |
+| `GET /api/devices/{id}/photos/{item_id}/preview` | Full-size still as JPEG (max 2048px, HEIC decoded), or the video streamed with HTTP Range support for seeking |
+| `POST /api/devices/{id}/save` | Start a save job: `{item_ids, destination, structure: flat\|year_month, format: original\|jpg\|both, live_photo: both\|still\|video, skip_existing, delete_after}`. Streams originals chunk by chunk; HEIC→JPG at full resolution, quality 92. |
+| `GET /api/save-jobs/{job_id}` | Job progress: state, counts, bytes, current file, errors |
+| `POST /api/save-jobs/{job_id}/cancel` | Cancel a running save (partial file is removed) |
+| `GET /api/settings` | Remembered save folder/options + suggested `~/Pictures/PhoneSync` |
+| `POST /api/pick-folder` | Native OS folder dialog (osascript / WinForms / zenity / tkinter) |
+| `POST /api/open-folder` | Open a folder in Finder/Explorer after saving |
+
+Example photo item:
+
+```json
+{
+  "id": "9f2c…",
+  "device_id": "ios:00008140-…",
+  "name": "IMG_4021.HEIC",
+  "path": "/DCIM/102APPLE/IMG_4021.HEIC",
+  "folder": "/DCIM/102APPLE",
+  "kind": "live_photo",
+  "extension": "heic",
+  "size_bytes": 3412345,
+  "modified_at": "2026-12-18T09:41:22+00:00",
+  "companion_path": "/DCIM/102APPLE/IMG_4021.MOV",
+  "companion_size_bytes": 5123456
+}
+```
+
+## Privacy / no-cache rule
+
+Listing reads **metadata only** (name, path, size, date) over AFC. The
+metadata index, thumbnails and previews live in RAM only (byte-budgeted
+LRU caches) and are dropped the moment the phone unplugs. Nothing is
+written to disk until you explicitly save. Saved files keep the photo's
+original date as their file timestamp.
+
+## Project structure
+
+```text
+phonesync/
+├─ run.bat / run.sh            one-command start (venv + deps + server)
+├─ run-mock.bat / run-mock.sh  same, with the fake iPhone
+├─ requirements.txt            exact backend dependencies
+├─ requirements-dev.txt        + pytest/httpx for tests
+├─ ARCHITECTURE.md             design, stage map, what is real vs stub
+├─ frontend/                   React + Vite + Tailwind UI (dist/ pre-built)
+│  └─ src/                     App, virtualized grid, preview
+├─ backend/
+│  ├─ app.py                   FastAPI routes + SSE device events + serves UI
+│  ├─ media_service.py         thumbnails/previews, RAM-only LRU caches
+│  ├─ save_service.py          save jobs: stream/convert/skip/cancel/delete
+│  ├─ settings_store.py        remembered save options (settings.json)
+│  ├─ folder_picker.py         native OS folder dialog
+│  ├─ config.py                host/port/mock settings from env
+│  ├─ models.py                DeviceInfo / MediaItem / MediaPage
+│  ├─ errors.py                user-facing DeviceError
+│  └─ devices/
+│     ├─ base.py               DeviceProvider protocol (Android seam)
+│     ├─ registry.py           provider routing + RAM metadata index
+│     ├─ media.py              classification + Live Photo grouping
+│     ├─ ios.py                real iPhone provider (usbmux/lockdown/AFC)
+│     ├─ mock.py               deterministic fake iPhone for development
+│     └─ android.py            explicit stub — reports no devices yet
+└─ tests/                      grouping + mock API tests
+```
+
+## Tests
+
+```bat
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.venv\Scripts\python.exe -m pytest -q
+```
+
+## Troubleshooting
+
+- **“Apple device service is unreachable” (Windows):** install/repair the
+  Apple Devices app or iTunes, then check the *Apple Mobile Device Service*
+  is running in `services.msc`.
+- **Phone shows as `trust_required`:** unlock it, keep it awake, call the
+  pair endpoint (Stage B will make this a button), tap **Trust**, enter the
+  passcode if asked.
+- **Tapped “Don't Trust” once:** on the iPhone, Settings → General →
+  Transfer or Reset iPhone → Reset → Reset Location & Privacy, then replug.
+- **No device at all:** try another cable/port, unlock the phone, and check
+  it appears in the Apple Devices app / Finder / `pymobiledevice3 usbmux list`.
