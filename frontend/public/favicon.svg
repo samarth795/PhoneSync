@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.6" y2="1">
+      <stop offset="0" stop-color="#0a84ff"/><stop offset="0.55" stop-color="#5e5ce6"/><stop offset="1" stop-color="#af52de"/>
+    </linearGradient>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#50aaff"/><stop offset="1" stop-color="#aadcff"/>
+    </linearGradient>
+    <clipPath id="screen"><rect x="185" y="120" width="142" height="272" rx="20"/></clipPath>
+  </defs>
+  <rect width="512" height="512" rx="120" fill="url(#bg)"/>
+  <rect x="169" y="97" width="174" height="318" rx="28" fill="#ffffff"/>
+  <g clip-path="url(#screen)">
+    <rect x="185" y="120" width="142" height="272" fill="url(#sky)"/>
+    <circle cx="287" cy="191" r="22" fill="#ffd640"/>
+    <polygon points="185,392 245,262 296,392" fill="#30785a"/>
+    <polygon points="235,392 287,289 327,392" fill="#1e5a46"/>
+  </g>
+  <circle cx="376" cy="376" r="79" fill="#ffffff" stroke="#0a84ff" stroke-width="7"/>
+  <path d="M340 352a42 42 0 0 1 66-14" fill="none" stroke="#0a84ff" stroke-width="15" stroke-linecap="round"/>
+  <path d="M412 400a42 42 0 0 1-66 14" fill="none" stroke="#0a84ff" stroke-width="15" stroke-linecap="round"/>
+  <polygon points="414,318 408,352 378,338" fill="#0a84ff"/>
+  <polygon points="338,434 344,400 374,414" fill="#0a84ff"/>
+</svg>

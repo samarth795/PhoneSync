@@ -39,11 +39,11 @@ A desktop wrapper can be added later without changing the API.
 
 ## Key decisions
 
-1. **Loopback by default.** Stage A binds `127.0.0.1`. Stage D's Wi-Fi upload
-   needs LAN binding; that will be a separate, clearly-labelled mode where
-   the QR code carries a one-session code, so a random device on the Wi-Fi
-   cannot upload into your folder. (No accounts, no multi-user — just not
-   an open door.)
+1. **LAN-bound, loopback-privileged.** The server binds `0.0.0.0` for Wi-Fi
+   upload, but middleware restricts non-loopback clients to `/upload` +
+   `/api/upload/*` (token-checked, expiring, rate-limited). Library/save/
+   delete/settings APIs are loopback-only and 403 from the network.
+   (No accounts, no multi-user — just not an open door.)
 2. **Nothing is cached on disk.** Listing reads AFC metadata; thumbnails
    prefer iOS's own `/PhotoData/Thumbnails/V2/DCIM/<folder>/<file>/5005.JPG`
    (about 50x less USB traffic than decoding originals) with a decode
@@ -73,9 +73,10 @@ A desktop wrapper can be added later without changing the API.
 |---|---|---|
 | **A** | Backend: USB detection, Trust pairing, DCIM listing (HEIC/JPG/PNG/MOV, Live Photo grouping), SSE plug/unplug, mock device, tests | **Verified** on real iPhone 16 Pro Max (14,238 items) |
 | B | React/Vite/Tailwind UI: frosted sidebar, virtualized grid grouped by date, lazy memory-only thumbnails, preview + arrow keys, dark/light/auto, accent `#0A84FF` | **Verified** on real iPhone over cable |
-| C | Multi-select (click/shift/drag/all/by-date), floating save bar, save dialog (native folder picker, flat or Year/Month, Original/JPG/Both, Live Photo options), streamed originals, full-res HEIC→JPG, skip already-saved by name+size, rename on conflict, progress ring + cancel, optional delete-after-save behind confirmation, remembered settings | **Built** — mock tests + UI screenshot-checked; needs on-device save check |
-| D | Wi-Fi mode A: QR + LAN upload page for iPhone Safari, live progress. Wi-Fi mode B (wireless lockdown pairing via `create_using_mobdev2`) assessed here — feasible after one USB pairing, so it can be a real feature, not just a stub | Not started |
-| E | Settings (folder, flat vs year-month, HEIC conversion, theme), polish, empty states, packaging touches | Not started |
+| C | Multi-select (click/shift/drag/all/by-date), floating save bar, save dialog (native folder picker, flat or Year/Month, Original/JPG/Both, Live Photo options), streamed originals, full-res HEIC→JPG, skip already-saved by name+size, rename on conflict, progress ring + cancel, optional delete-after-save behind confirmation, remembered settings | **Verified** on real iPhone (Samarth confirmed saving works) |
+| D | Wi-Fi QR upload: one-session token + 6-digit code, LAN guard middleware, phone upload page with progress, live received list | **Built** — tests + screenshots; needs on-device Wi-Fi check |
+| E | Full settings, filters/sort, EXIF panel, onboarding, shortcuts, app icon, Liquid Glass redesign, device by-year chart | **Built** |
+| F | Packaging: PyInstaller spec + launcher, GitHub Actions Windows/macOS builds + Releases, landing page in `site/` | **Built** — unsigned until certificates; see `packaging/SIGNING.md` |
 | Later | Android provider (ADB/MTP) behind the same interface | Stub file present, reports no devices |
 
 ## Honest limits to know now
@@ -90,3 +91,10 @@ A desktop wrapper can be added later without changing the API.
   Deleted — that is why it stays off by default behind a confirmation.
 - **First DCIM scan** of a huge library takes a few seconds of metadata
   reads; paging after that is instant from the RAM index.
+- **Wi-Fi upload is picker-only** (no library browsing), needs the same
+  Wi-Fi (AP isolation can block it), and Safari may convert HEIC→JPG.
+  Wireless lockdown pairing (`create_using_mobdev2`, after one USB pairing
+  + `lockdown wifi-connections on`, with heartbeat handling) is feasible
+  future work for cable-free library browsing.
+- **Installers are unsigned** until code-signing certificates are bought;
+  first-open warnings are documented honestly in the install READMEs.

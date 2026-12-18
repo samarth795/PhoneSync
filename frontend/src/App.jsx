@@ -20,6 +20,8 @@ import {
 import VirtualGrid from "./components/VirtualGrid.jsx";
 import Preview from "./components/Preview.jsx";
 import SaveDialog from "./components/SaveDialog.jsx";
+import WifiUpload from "./components/WifiUpload.jsx";
+import SettingsPage from "./components/SettingsPage.jsx";
 import { api, formatBytes, groupByDate, thumbUrl } from "./lib.js";
 
 const NAV = [
@@ -27,6 +29,7 @@ const NAV = [
   { id: "videos", label: "Videos", icon: Clapperboard },
   { id: "recents", label: "Recents", icon: Clock3 },
   { id: "albums", label: "Albums", icon: FolderOpen },
+  { id: "wifi", label: "Wi-Fi Upload", icon: Wifi },
   { id: "device", label: "Device", icon: Smartphone },
   { id: "settings", label: "Settings", icon: Settings },
 ];
@@ -117,7 +120,7 @@ function EmptyState({ device, pairing, onPair, error }) {
         <p className="mt-8 flex items-center gap-2 text-[13px] font-medium text-neutral-400">
           <Cable size={15} /> USB cable
           <span className="text-neutral-300 dark:text-neutral-600">·</span>
-          <Wifi size={15} /> Wi-Fi upload arrives in Stage D
+          <Wifi size={15} /> or use Wi-Fi Upload — no cable needed
         </p>
       </div>
     </div>
@@ -140,6 +143,12 @@ export default function App() {
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [saveItems, setSaveItems] = useState(null);
+  const [mediaFilter, setMediaFilter] = useState("all");
+  const [yearFilter, setYearFilter] = useState("all");
+  const [sortOrder, setSortOrder] = useState("newest");
+  const [showOnboarding, setShowOnboarding] = useState(
+    () => !localStorage.getItem("phonesync-onboarded"),
+  );
   const loadedForRef = useRef(null);
   const lastClickedRef = useRef(null);
 
@@ -242,13 +251,38 @@ export default function App() {
       const recent = list.filter((i) => i.modified_at && new Date(i.modified_at) > cutoff);
       list = recent.length ? recent : list.slice(0, 500);
     }
+    if (mediaFilter === "photos") list = list.filter((i) => i.kind === "photo");
+    if (mediaFilter === "videos") list = list.filter((i) => i.kind === "video");
+    if (mediaFilter === "live") list = list.filter((i) => i.kind === "live_photo");
+    if (yearFilter !== "all")
+      list = list.filter(
+        (i) => i.modified_at && new Date(i.modified_at).getFullYear() === Number(yearFilter),
+      );
     if (album) list = list.filter((i) => i.folder === album);
     if (query.trim()) {
       const q = query.trim().toLowerCase();
       list = list.filter((i) => i.name.toLowerCase().includes(q));
     }
-    return list;
-  }, [items, view, album, query]);
+    return sortOrder === "oldest" ? [...list].reverse() : list;
+  }, [items, view, album, query, mediaFilter, yearFilter, sortOrder]);
+
+  const years = useMemo(() => {
+    const set = new Set();
+    for (const item of items) {
+      if (item.modified_at) set.add(new Date(item.modified_at).getFullYear());
+    }
+    return [...set].sort((a, b) => b - a);
+  }, [items]);
+
+  const byYear = useMemo(() => {
+    const map = new Map();
+    for (const item of items) {
+      if (!item.modified_at) continue;
+      const year = new Date(item.modified_at).getFullYear();
+      map.set(year, (map.get(year) || 0) + 1);
+    }
+    return [...map.entries()].sort((a, b) => a[0] - b[0]);
+  }, [items]);
 
   const groups = useMemo(() => groupByDate(visibleItems), [visibleItems]);
   const showGrid = connected && ["photos", "videos", "recents"].includes(view);
@@ -259,6 +293,8 @@ export default function App() {
         ? "Device"
         : view === "settings"
           ? "Settings"
+          : view === "wifi"
+            ? "Wi-Fi Upload"
           : album
             ? album.split("/").pop()
             : NAV.find((n) => n.id === view)?.label;
@@ -327,6 +363,24 @@ export default function App() {
     });
   };
 
+  useEffect(() => {
+    const onKey = (e) => {
+      const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "");
+      if (typing || previewIndex !== null || saveItems) return;
+      if (e.key === "?") setView("settings");
+      if ((e.key === "s" || e.key === "S") && showGrid) {
+        if (selectionMode) exitSelection();
+        else setSelectionMode(true);
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a" && selectionMode) {
+        e.preventDefault();
+        setSelectedIds(new Set(visibleItems.map((i) => i.id)));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [previewIndex, saveItems, showGrid, selectionMode, exitSelection, visibleItems]);
+
   const selectedItems = useMemo(
     () => items.filter((i) => selectedIds.has(i.id)),
     [items, selectedIds],
@@ -337,9 +391,9 @@ export default function App() {
   );
 
   return (
-    <div className="flex h-full bg-[#f5f5f7] text-neutral-900 dark:bg-black dark:text-white">
+    <div className="mesh-bg flex h-full text-neutral-900 dark:text-white">
       {/* Sidebar */}
-      <aside className="flex w-[264px] shrink-0 flex-col border-r border-black/8 bg-white/65 backdrop-blur-2xl dark:border-white/10 dark:bg-[#1c1c1e]/80">
+      <aside className="glass m-3 mr-0 flex w-[264px] shrink-0 flex-col rounded-[28px]">
         <div className="px-5 pt-6 pb-4">
           <h1 className="text-[22px] font-bold tracking-tight">
             Phone<span className="text-[#0a84ff]">Sync</span>
@@ -404,17 +458,17 @@ export default function App() {
             <>
               {counts.total.toLocaleString()} items · {formatBytes(counts.bytes)}
               <br />
-              Nothing is copied until you save.
+              Nothing is copied until you save. Built by Samarth Kapadia.
             </>
           ) : (
-            "Local-first. Photos stay on your devices."
+            "Local-first. Photos stay on your devices. Built by Samarth Kapadia."
           )}
         </div>
       </aside>
 
       {/* Main */}
       <main className="relative flex min-w-0 flex-1 flex-col">
-        <header className="z-20 flex items-center gap-3 border-b border-black/8 bg-[#f5f5f7]/80 px-6 py-3.5 backdrop-blur-2xl dark:border-white/10 dark:bg-black/60">
+        <header className="glass-soft z-20 m-3 mb-0 flex items-center gap-3 rounded-[24px] px-6 py-3.5">
           <div className="min-w-0 flex-1">
             <h2 className="truncate text-[20px] font-bold tracking-tight">{title}</h2>
             {showGrid && connected && (
@@ -502,116 +556,66 @@ export default function App() {
           </button>
         </header>
 
-        {!connected ? (
-          <EmptyState device={device} pairing={pairing} onPair={pair} error={deviceError} />
-        ) : loading && items.length === 0 ? (
-          <>
-            <p className="flex items-center gap-2 px-6 pt-5 text-[14px] font-medium text-neutral-500">
-              <Loader2 size={16} className="animate-spin text-[#0a84ff]" />
-              Reading your library from {device.name}… first scan of a large library takes a moment.
-            </p>
-            <SkeletonGrid />
-          </>
-        ) : loadError ? (
-          <EmptyState device={device} pairing={pairing} onPair={pair} error={loadError} />
-        ) : view === "albums" && !album ? (
-          <div className="nice-scroll min-h-0 flex-1 overflow-y-auto p-6">
-            <p className="mb-5 max-w-xl text-[14px] leading-relaxed text-neutral-500 dark:text-neutral-400">
-              These are the DCIM folders on your iPhone. True Photos albums need the library
-              database, which USB file access does not expose.
-            </p>
-            <div className="grid grid-cols-2 gap-5 md:grid-cols-3 xl:grid-cols-4">
-              {albums.map(({ folder, items: albumItems, cover }) => (
-                <button
-                  key={folder}
-                  type="button"
-                  onClick={() => {
-                    setAlbum(folder);
-                    setView("photos");
-                  }}
-                  className="group text-left outline-none focus-visible:ring-2 focus-visible:ring-[#0a84ff] focus-visible:ring-offset-2"
-                >
-                  <span className="block overflow-hidden rounded-[18px] shadow-[0_8px_28px_rgba(0,0,0,0.14)]">
-                    <img
-                      src={thumbUrl(device.id, cover.id, 600)}
-                      alt=""
-                      loading="lazy"
-                      className="aspect-[4/3] w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
-                    />
-                  </span>
-                  <span className="mt-2.5 block text-[15px] font-semibold">{folder.split("/").pop()}</span>
-                  <span className="block text-[13px] text-neutral-500">
-                    {albumItems.length.toLocaleString()} items · {folder}
-                  </span>
-                </button>
+        {showGrid && (
+          <div className="glass-soft mx-3 mt-3 flex flex-wrap items-center gap-2 rounded-[20px] px-4 py-2.5">
+            {[
+              ["all", "All"],
+              ["photos", "Photos"],
+              ["videos", "Videos"],
+              ["live", "Live"],
+            ].map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setMediaFilter(value)}
+                aria-pressed={mediaFilter === value}
+                className={`spring rounded-full px-3.5 py-1.5 text-[13px] font-semibold focus-visible:ring-2 focus-visible:ring-[#0a84ff] ${
+                  mediaFilter === value
+                    ? "bg-[#0a84ff] text-white shadow-[0_6px_18px_rgba(10,132,255,0.4)]"
+                    : "bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.09]"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+            <select
+              value={yearFilter}
+              onChange={(e) => setYearFilter(e.target.value)}
+              aria-label="Filter by year"
+              className="rounded-full bg-black/[0.05] px-3 py-1.5 text-[13px] font-semibold outline-none focus:ring-2 focus:ring-[#0a84ff] dark:bg-white/[0.09] dark:[&>option]:text-black"
+            >
+              <option value="all">All years</option>
+              {years.map((year) => (
+                <option key={year} value={year}>
+                  {year}
+                </option>
               ))}
-            </div>
+            </select>
+            <button
+              type="button"
+              onClick={() => setSortOrder(sortOrder === "newest" ? "oldest" : "newest")}
+              className="spring rounded-full bg-black/[0.05] px-3.5 py-1.5 text-[13px] font-semibold hover:bg-black/[0.09] focus-visible:ring-2 focus-visible:ring-[#0a84ff] dark:bg-white/[0.09]"
+            >
+              {sortOrder === "newest" ? "Newest first" : "Oldest first"}
+            </button>
+            {(mediaFilter !== "all" || yearFilter !== "all" || query) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMediaFilter("all");
+                  setYearFilter("all");
+                  setQuery("");
+                }}
+                className="text-[13px] font-semibold text-[#0a84ff] hover:underline"
+              >
+                Clear filters
+              </button>
+            )}
           </div>
-        ) : view === "device" ? (
-          <div className="nice-scroll min-h-0 flex-1 overflow-y-auto p-6">
-            <div className="rise-in max-w-2xl rounded-[24px] bg-white/75 p-7 shadow-[0_12px_44px_rgba(0,0,0,0.08)] backdrop-blur-xl dark:bg-white/[0.06]">
-              <div className="flex items-center gap-4">
-                <div className="flex h-16 w-16 items-center justify-center rounded-[20px] bg-[#0a84ff]/12 text-[#0a84ff]">
-                  <Smartphone size={32} strokeWidth={1.6} />
-                </div>
-                <div>
-                  <h3 className="text-[22px] font-bold tracking-tight">{device.name}</h3>
-                  <p className="text-[14px] text-neutral-500">
-                    {[device.model, device.os_version].filter(Boolean).join(" · ")}
-                  </p>
-                  <div className="mt-1">
-                    <StatusBadge device={device} />
-                  </div>
-                </div>
-              </div>
-              <dl className="mt-7 grid grid-cols-2 gap-4 sm:grid-cols-4">
-                {[
-                  ["Photos", counts.photos],
-                  ["Videos", counts.videos],
-                  ["Live Photos", counts.live],
-                  ["Library size", formatBytes(counts.bytes)],
-                ].map(([label, value]) => (
-                  <div key={label} className="rounded-[16px] bg-black/[0.04] p-4 dark:bg-white/[0.05]">
-                    <dt className="text-[12px] font-semibold tracking-wide text-neutral-500 uppercase">{label}</dt>
-                    <dd className="mt-1 text-[20px] font-bold tabular-nums">
-                      {typeof value === "number" ? value.toLocaleString() : value}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-              <p className="mt-6 text-[14px] leading-relaxed text-neutral-500 dark:text-neutral-400">
-                PhoneSync reads photo metadata and thumbnails on demand and keeps them in memory
-                only. Originals are copied only when you select items and save them.
-              </p>
-            </div>
-          </div>
-        ) : view === "settings" ? (
-          <div className="nice-scroll min-h-0 flex-1 overflow-y-auto p-6">
-            <div className="rise-in max-w-2xl rounded-[24px] bg-white/75 p-7 shadow-[0_12px_44px_rgba(0,0,0,0.08)] backdrop-blur-xl dark:bg-white/[0.06]">
-              <h3 className="text-[18px] font-bold tracking-tight">Appearance</h3>
-              <div className="mt-4 flex rounded-full bg-black/[0.06] p-1 dark:bg-white/[0.09]" role="group" aria-label="Theme">
-                {["auto", "light", "dark"].map((option) => (
-                  <button
-                    key={option}
-                    type="button"
-                    onClick={() => setTheme(option)}
-                    aria-pressed={theme === option}
-                    className={`flex-1 rounded-full py-2 text-[14px] font-semibold capitalize transition focus-visible:ring-2 focus-visible:ring-[#0a84ff] ${
-                      theme === option
-                        ? "bg-white text-neutral-900 shadow dark:bg-neutral-700 dark:text-white"
-                        : "text-neutral-500 hover:text-neutral-800 dark:hover:text-white"
-                    }`}
-                  >
-                    {option}
-                  </button>
-                ))}
-              </div>
-              <p className="mt-6 text-[14px] leading-relaxed text-neutral-500 dark:text-neutral-400">
-                Your last save folder and format choices are remembered automatically and
-                pre-filled in the save dialog. Full settings arrive with polish in Stage E.
-              </p>
-            </div>
-          </div>
+        )}
+
+        {view === "wifi" ? (
+          <WifiUpload />
         ) : visibleItems.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center px-8 text-center">
             <Images size={44} strokeWidth={1.3} className="mb-4 text-neutral-300 dark:text-neutral-600" />
@@ -640,7 +644,7 @@ export default function App() {
 
       {selectionMode && selectedItems.length > 0 && !saveItems && (
         <div
-          className="bar-rise fixed bottom-6 left-[calc(50%+132px)] z-40 flex -translate-x-1/2 items-center gap-4 rounded-full border border-white/40 bg-white/75 py-2.5 pr-2.5 pl-6 shadow-[0_18px_50px_rgba(0,0,0,0.28)] backdrop-blur-2xl dark:border-white/15 dark:bg-[#2c2c2e]/85"
+          className="glass bar-rise fixed bottom-6 left-[calc(50%+132px)] z-40 flex -translate-x-1/2 items-center gap-4 rounded-full py-2.5 pr-2.5 pl-6"
           role="region"
           aria-label="Selection actions"
         >
@@ -665,6 +669,46 @@ export default function App() {
           >
             <Download size={17} /> Save
           </button>
+        </div>
+      )}
+
+      {showOnboarding && (
+        <div className="fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-5 backdrop-blur-md" role="dialog" aria-modal="true" aria-label="Welcome to PhoneSync">
+          <div className="glass rise-in w-full max-w-lg rounded-[32px] p-8">
+            <h2 className="text-[26px] font-bold tracking-tight">
+              Welcome to Phone<span className="text-[#0a84ff]">Sync</span>
+            </h2>
+            <p className="mt-1.5 text-[14.5px] text-neutral-500 dark:text-neutral-400">
+              Your iPhone photos, on this computer. Nothing leaves your devices.
+            </p>
+            <ol className="mt-6 space-y-4">
+              {[
+                ["1", "Plug in your iPhone", "Use a USB cable, unlock the phone, tap Trust. Your whole library appears as a grid."],
+                ["2", "Browse and select", "Click any photo to preview. Select mode lets you tap, shift-click or drag to choose many."],
+                ["3", "Save your way", "Original HEIC, JPG, or both — into the folder and structure you choose. Or skip the cable: Wi-Fi Upload shows a QR code your iPhone scans to send photos."],
+              ].map(([num, head, body]) => (
+                <li key={num} className="flex gap-3.5">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#0a84ff] text-[14px] font-bold text-white shadow-[0_6px_18px_rgba(10,132,255,0.45)]">
+                    {num}
+                  </span>
+                  <span>
+                    <span className="block text-[15px] font-semibold">{head}</span>
+                    <span className="block text-[13.5px] leading-relaxed text-neutral-500 dark:text-neutral-400">{body}</span>
+                  </span>
+                </li>
+              ))}
+            </ol>
+            <button
+              type="button"
+              onClick={() => {
+                localStorage.setItem("phonesync-onboarded", "1");
+                setShowOnboarding(false);
+              }}
+              className="spring mt-7 w-full rounded-full bg-[#0a84ff] py-3.5 text-[16px] font-semibold text-white shadow-[0_12px_32px_rgba(10,132,255,0.45)] hover:bg-[#0077ed] focus-visible:ring-2 focus-visible:ring-[#0a84ff]"
+            >
+              Get started
+            </button>
+          </div>
         </div>
       )}
 

@@ -31,7 +31,7 @@ SmartScreen/Gatekeeper warnings).
 
 ## Stages
 
-### C — Save / download ✅ built 2026-12-18 (needs on-device save check)
+### C — Save / download ✅ verified on real iPhone 2026-12-18
 - Multi-select: click, shift-click, drag-select, select all, select by date
 - Floating selection bar: "12 selected · 84 MB · Save"
 - Save dialog options:
@@ -45,22 +45,25 @@ SmartScreen/Gatekeeper warnings).
 - Optional delete-from-phone after saving: off by default, confirmation,
   with the AFC ghost-file warning
 
-### D — Wi-Fi mode
+### D — Wi-Fi mode ✅ built 2026-12-18 (needs on-device Wi-Fi check)
 - QR code + local URL; iPhone Safari upload page (multi-select, progress)
-- One-session code in the QR so random devices on the Wi-Fi cannot upload
-- Investigate wireless lockdown pairing after one USB pairing
+- One-session 128-bit token + 6-digit code, 30-min expiry, rate limiting
+- LAN guard: library APIs are loopback-only, never network-exposed
+- Wireless lockdown pairing investigated: feasible via
+  `create_using_mobdev2` after USB pairing, future feature (heartbeat +
+  discovery work), not shipped half-working
 
-### E — Polish + settings
-- Settings page: save folder, structure, format defaults, theme
-- Filters: year, media type, size; sort options; EXIF info in preview
-- Keyboard shortcuts, empty/error states, onboarding first-run guide
-- App icon, name check (PhoneSync is a working name), landing page
+### E — Polish + settings ✅ built 2026-12-18
+- Full settings page, filters (type/year/sort/search), EXIF info panel
+- Keyboard shortcuts, onboarding, app icon set, Liquid Glass redesign
+- Device page by-year chart; empty/error/disconnected states reviewed
 
-### F — Public release
-- GitHub repo (public) + Releases; landing page on Cloudflare Pages
-- Signed installers, auto-update check, opt-in crash reports
-- Privacy page: photos never leave the user's devices; no accounts
-- Android support via the existing provider seam
+### F — Public release 🔶 in place, signing pending
+- GitHub repo (public) ✅ + Actions Windows/macOS builds → Releases ✅
+- Landing page in `site/` ready for Cloudflare Pages (deploy = owner call)
+- Remaining: code signing/notarization (packaging/SIGNING.md),
+  auto-update check, opt-in crash reports, name/trademark check
+- Android support via the existing provider seam (stub, honest in UI)
 
 ## UI quality bar
 

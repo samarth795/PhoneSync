@@ -7,7 +7,7 @@ from pathlib import Path
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Query, Request
+from fastapi import FastAPI, File, Form, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -27,11 +27,18 @@ from backend.models import (
     MediaKind,
     MediaPage,
     PairResult,
+    PhotoInfo,
+    SettingsUpdate,
     SaveJobProgress,
     SaveRequest,
+    UploadSessionInfo,
+    UploadSessionRequest,
+    UploadSessionStatus,
 )
 from backend.save_service import SaveJobManager
 from backend.settings_store import SettingsStore
+from backend.photo_info import photo_info
+from backend.upload_service import UploadManager, computer_name
 
 settings = Settings.from_env()
 
@@ -45,6 +52,7 @@ def build_registry() -> DeviceRegistry:
 registry = build_registry()
 settings_store = SettingsStore()
 save_manager = SaveJobManager(registry, settings_store)
+upload_manager = UploadManager(port=settings.port)
 
 
 @asynccontextmanager
@@ -54,8 +62,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="PhoneSync",
-    version="0.3.0-stage-c",
-    description="Local-first iPhone photo browser. Stage C: save / download.",
+    version="0.4.0-stage-d",
+    description="Local-first iPhone photo browser. Stage D: Wi-Fi QR upload.",
     lifespan=lifespan,
 )
 
@@ -73,6 +81,43 @@ app.add_middleware(
 )
 
 
+
+# --- LAN guard (Stage D) ---------------------------------------------------
+# The server binds 0.0.0.0 so an iPhone on the same Wi-Fi can reach the
+# upload page. Loopback clients get the full app; everyone else may ONLY
+# reach the upload page and /api/upload/* (token-checked per endpoint).
+# The library/save/delete/settings APIs are never exposed to the network.
+_LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
+_LAN_ALLOWED_PREFIXES = ("/upload", "/assets/", "/api/upload/")
+_LAN_ALLOWED_EXACT = {"/upload", "/favicon.ico", "/favicon.png"}
+
+
+def _is_loopback(host: str | None) -> bool:
+    if host in _LOOPBACK_HOSTS:
+        return True
+    # TestClient's synthetic host: trusted only in mock mode, never real mode.
+    return settings.mock_mode and host == "testclient"
+
+
+@app.middleware("http")
+async def lan_guard(request: Request, call_next):
+    client_host = request.client.host if request.client else None
+    if not _is_loopback(client_host):
+        path = request.url.path
+        if path not in _LAN_ALLOWED_EXACT and not path.startswith(_LAN_ALLOWED_PREFIXES):
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "error": {
+                        "code": "lan_forbidden",
+                        "message": "PhoneSync's library is only available on the computer itself.",
+                        "action": "To send photos, scan the Wi-Fi upload QR code shown on the computer.",
+                    }
+                },
+            )
+    return await call_next(request)
+
+
 @app.exception_handler(DeviceError)
 async def device_error_handler(_: Request, exc: DeviceError) -> JSONResponse:
     return JSONResponse(status_code=exc.status_code, content={"error": exc.payload()})
@@ -88,7 +133,7 @@ async def root():
         return FileResponse(index)
     return {
         "app": "PhoneSync",
-        "stage": "C — save / download",
+        "stage": "D — Wi-Fi QR upload",
         "mock_mode": settings.mock_mode,
         "next": "Frontend build not found. Run the one-command launcher, which builds it.",
         "links": {
@@ -98,6 +143,26 @@ async def root():
             "api_docs": "/docs",
         },
     }
+
+
+@app.get("/upload", include_in_schema=False)
+async def upload_page():
+    """Phone-facing upload page (same built React app, routed by pathname)."""
+    index = FRONTEND_DIST / "index.html"
+    if index.is_file():
+        return FileResponse(index)
+    return JSONResponse(
+        status_code=503,
+        content={"error": {"code": "ui_not_built", "message": "Frontend build not found."}},
+    )
+
+
+@app.get("/favicon.png", include_in_schema=False)
+async def favicon():
+    icon = FRONTEND_DIST / "favicon.png"
+    if icon.is_file():
+        return FileResponse(icon, media_type="image/png")
+    return Response(status_code=404)
 
 
 @app.get("/api/health", response_model=Health)
@@ -200,6 +265,22 @@ async def get_settings() -> AppSettings:
     return AppSettings(**settings_store.load())
 
 
+@app.post("/api/settings", response_model=AppSettings)
+async def update_settings(payload: SettingsUpdate) -> AppSettings:
+    values = payload.model_dump(exclude_none=True)
+    if "theme" in values and values["theme"] not in {"auto", "light", "dark"}:
+        values.pop("theme")
+    if "thumbnail_size" in values:
+        values["thumbnail_size"] = max(96, min(280, int(values["thumbnail_size"])))
+    return AppSettings(**settings_store.save(values))
+
+
+@app.get("/api/devices/{device_id}/photos/{item_id}/info", response_model=PhotoInfo)
+async def photo_info_endpoint(device_id: str, item_id: str) -> PhotoInfo:
+    item = await registry.get_item(device_id, item_id)
+    return await photo_info(registry, device_id, item)
+
+
 @app.post("/api/pick-folder")
 async def pick_folder_endpoint() -> dict[str, object]:
     path = await pick_folder()
@@ -255,6 +336,68 @@ async def cancel_save_job(job_id: str) -> SaveJobProgress:
     return save_manager.cancel(job_id)
 
 
+
+# --- Wi-Fi upload (Stage D) -------------------------------------------------
+# Session management is loopback-only (LAN guard blocks it from the network).
+# Phone endpoints live under /api/upload/* and require the session token.
+
+
+@app.post("/api/upload-session", response_model=UploadSessionStatus)
+async def create_upload_session(payload: UploadSessionRequest) -> UploadSessionStatus:
+    destination = payload.destination or settings_store.load()["destination"]
+    upload_manager.create(destination)
+    # Remember the folder for next time, like the save dialog does.
+    settings_store.save({"destination": destination})
+    return UploadSessionStatus(**upload_manager.status())
+
+
+@app.get("/api/upload-session", response_model=UploadSessionStatus)
+async def upload_session_status() -> UploadSessionStatus:
+    return UploadSessionStatus(**upload_manager.status())
+
+
+@app.delete("/api/upload-session")
+async def revoke_upload_session() -> dict[str, object]:
+    return {"revoked": upload_manager.revoke()}
+
+
+def _upload_credential(request: Request, token: str | None) -> str | None:
+    return request.headers.get("x-upload-token") or token
+
+
+@app.get("/api/upload/session-info", response_model=UploadSessionInfo)
+async def upload_session_info(request: Request, token: str | None = None) -> UploadSessionInfo:
+    session = upload_manager.validate(
+        _upload_credential(request, token),
+        request.client.host if request.client else "unknown",
+    )
+    return UploadSessionInfo(
+        computer_name=computer_name(),
+        destination_name=session.destination.name or str(session.destination),
+        expires_at=session.expires_at,
+    )
+
+
+@app.post("/api/upload/files")
+async def upload_file(
+    request: Request,
+    file: UploadFile = File(...),
+    last_modified: float | None = Form(default=None),
+    token: str | None = None,
+) -> dict[str, object]:
+    session = upload_manager.validate(
+        _upload_credential(request, token),
+        request.client.host if request.client else "unknown",
+    )
+    record = await upload_manager.store_upload(session, file, last_modified)
+    return {
+        "name": record.name,
+        "size": record.size,
+        "skipped": record.skipped,
+        "received_count": len(session.received),
+    }
+
+
 @app.get("/api/devices/events")
 async def device_events(request: Request) -> StreamingResponse:
     """Server-sent events for plug / unplug / trust-state changes.
@@ -296,7 +439,8 @@ if (FRONTEND_DIST / "assets").is_dir():
 def main() -> None:
     import uvicorn
 
-    print(f"PhoneSync: http://{settings.host}:{settings.port}")
+    print(f"PhoneSync: http://127.0.0.1:{settings.port}")
+    print("Wi-Fi upload: open the Wi-Fi Upload tab to show the QR code.")
     if settings.mock_mode:
         print("Mock mode is ON (PHONESYNC_MOCK=1) — no real phone will be read.")
     uvicorn.run(app, host=settings.host, port=settings.port)

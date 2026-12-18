@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -13,11 +14,23 @@ DEFAULTS: dict[str, Any] = {
     "format": "original",
     "live_photo": "both",
     "skip_existing": True,
+    "theme": "auto",
+    "thumbnail_size": 152,
 }
 
 
 def suggested_destination() -> str:
     return str(Path.home() / "Pictures" / "PhoneSync")
+
+
+def user_data_dir() -> Path:
+    """Where the packaged app keeps settings (dev mode uses the project)."""
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "PhoneSync"
+    if sys.platform.startswith("win"):
+        base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        return Path(base) / "PhoneSync"
+    return Path.home() / ".local" / "share" / "PhoneSync"
 
 
 class SettingsStore:
@@ -29,7 +42,14 @@ class SettingsStore:
 
     def __init__(self, path: Path | None = None) -> None:
         env_path = os.environ.get("PHONESYNC_SETTINGS")
-        self.path = path or (Path(env_path) if env_path else PROJECT_ROOT / "settings.json")
+        if path:
+            self.path = path
+        elif env_path:
+            self.path = Path(env_path)
+        elif getattr(sys, "frozen", False):
+            self.path = user_data_dir() / "settings.json"
+        else:
+            self.path = PROJECT_ROOT / "settings.json"
 
     def load(self) -> dict[str, Any]:
         data = dict(DEFAULTS)
@@ -53,6 +73,7 @@ class SettingsStore:
             if key in values and values[key] is not None:
                 current[key] = values[key]
         try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
             self.path.write_text(json.dumps(current, indent=2), encoding="utf-8")
         except OSError:
             pass  # remembering options is best-effort, never block a save

@@ -210,7 +210,7 @@ export default function SaveDialog({ deviceId, items, onClose, onDone }) {
       onClick={() => phase !== "running" && onClose()}
     >
       <div
-        className="rise-in nice-scroll max-h-[92vh] w-full max-w-[540px] overflow-y-auto rounded-[26px] bg-white/92 p-6 shadow-[0_24px_70px_rgba(0,0,0,0.35)] backdrop-blur-2xl dark:bg-[#232326]/95"
+        className="glass rise-in nice-scroll max-h-[92vh] w-full max-w-[540px] overflow-y-auto rounded-[28px] p-6"
         onClick={(e) => e.stopPropagation()}
       >
         <header className="mb-5 flex items-start gap-3">

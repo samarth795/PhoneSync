@@ -1,0 +1,94 @@
+name: Release builds (Windows + macOS)
+
+# Builds the desktop apps on GitHub's Windows/macOS runners.
+# - Manual run (Actions tab -> Run workflow): downloads are workflow artifacts.
+# - Push a tag like v1.0.0: artifacts are also attached to a GitHub Release.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows
+            artifact: PhoneSync-Windows
+          - os: macos-latest
+            label: macOS (Apple Silicon)
+            artifact: PhoneSync-macOS-arm64
+          - os: macos-13
+            label: macOS (Intel)
+            artifact: PhoneSync-macOS-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt pyinstaller
+
+      - name: Backend tests
+        env:
+          PHONESYNC_MOCK: "1"
+        run: python -m pytest -q
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Generate app icons
+        run: python packaging/generate_icons.py
+      - name: PyInstaller build
+        run: pyinstaller packaging/phonesync.spec --noconfirm
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Copy-Item packaging/README-Windows.txt dist/PhoneSync/README.txt
+          Compress-Archive -Path dist/PhoneSync -DestinationPath PhoneSync-Windows.zip
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cp packaging/README-macOS.txt dist/README.txt
+          hdiutil create -volname PhoneSync -srcfolder dist -ov -format UDZO PhoneSync-macOS.dmg || true
+          ditto -c -k --keepParent dist/PhoneSync.app PhoneSync-macOS.zip
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            PhoneSync-Windows.zip
+            PhoneSync-macOS.zip
+            PhoneSync-macOS.dmg
+          if-no-files-found: ignore
+
+      - name: Attach to GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            PhoneSync-Windows.zip
+            PhoneSync-macOS.zip
+            PhoneSync-macOS.dmg
+          fail_on_unmatched_files: false
+          generate_release_notes: true

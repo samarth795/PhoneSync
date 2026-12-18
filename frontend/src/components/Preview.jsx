@@ -1,10 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
-import { ChevronLeft, ChevronRight, Download, Loader2, Sparkles, X } from "lucide-react";
-import { formatBytes, formatDate, previewUrl } from "../lib.js";
+import { ChevronLeft, ChevronRight, Download, Info, Loader2, MapPin, Sparkles, X } from "lucide-react";
+import { api, formatBytes, formatDate, previewUrl } from "../lib.js";
 
 export default function Preview({ deviceId, items, index, onClose, onNavigate, onSave }) {
   const item = items[index];
   const [loaded, setLoaded] = useState(false);
+  const [showInfo, setShowInfo] = useState(false);
+  const [info, setInfo] = useState(null);
+
+  useEffect(() => {
+    if (!showInfo || !item) return;
+    setInfo(null);
+    api(`/api/devices/${encodeURIComponent(deviceId)}/photos/${item.id}/info`)
+      .then(setInfo)
+      .catch(() => setInfo({}));
+  }, [showInfo, deviceId, item?.id]);
 
   const prev = useCallback(() => onNavigate(Math.max(index - 1, 0)), [index, onNavigate]);
   const next = useCallback(
@@ -46,7 +56,7 @@ export default function Preview({ deviceId, items, index, onClose, onNavigate, o
       onClick={onClose}
     >
       <header
-        className="flex items-center gap-3 px-5 py-4 text-white"
+        className="glass-soft mx-4 mt-4 flex items-center gap-3 rounded-[24px] px-5 py-3.5 text-white"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="min-w-0 flex-1">
@@ -65,6 +75,15 @@ export default function Preview({ deviceId, items, index, onClose, onNavigate, o
         <span className="shrink-0 text-[13px] font-medium text-white/60 tabular-nums">
           {(index + 1).toLocaleString()} of {items.length.toLocaleString()}
         </span>
+        <button
+          type="button"
+          onClick={() => setShowInfo(!showInfo)}
+          aria-label="Photo info"
+          aria-pressed={showInfo}
+          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition focus-visible:ring-2 focus-visible:ring-white ${showInfo ? "bg-[#0a84ff] text-white" : "bg-white/12 text-white hover:bg-white/22"}`}
+        >
+          <Info size={17} />
+        </button>
         {onSave && (
           <button
             type="button"
@@ -112,6 +131,46 @@ export default function Preview({ deviceId, items, index, onClose, onNavigate, o
           />
         )}
 
+        {showInfo && (
+          <aside
+            className="glass rise-in absolute top-2 right-16 z-10 w-72 rounded-[24px] p-5 text-white"
+            onClick={(e) => e.stopPropagation()}
+            aria-label="Photo information"
+          >
+            <h3 className="truncate text-[15px] font-bold">{item.name}</h3>
+            {!info ? (
+              <p className="mt-3 flex items-center gap-2 text-[13.5px] text-white/70">
+                <Loader2 size={15} className="animate-spin" /> Reading photo info…
+              </p>
+            ) : (
+              <dl className="mt-3 space-y-2 text-[13.5px]">
+                {[
+                  ["Taken", info.date_taken || formatDate(item.modified_at)],
+                  ["Size", formatBytes(info.size_bytes ?? totalSize)],
+                  info.width && ["Dimensions", `${info.width} × ${info.height}`],
+                  info.camera && ["Camera", info.camera],
+                  info.lens && ["Lens", info.lens],
+                  info.focal_length && ["Focal length", info.focal_length],
+                  info.aperture && ["Aperture", info.aperture],
+                  info.iso && ["ISO", info.iso],
+                  ["Location on phone", item.path],
+                ]
+                  .filter(Boolean)
+                  .map(([label, value]) => (
+                    <div key={label} className="flex justify-between gap-4">
+                      <dt className="shrink-0 text-white/55">{label}</dt>
+                      <dd className="truncate text-right font-medium">{value}</dd>
+                    </div>
+                  ))}
+                {info.has_location && (
+                  <p className="flex items-center gap-1.5 pt-1 text-[12.5px] text-white/60">
+                    <MapPin size={13} /> Has location data (coordinates stay private)
+                  </p>
+                )}
+              </dl>
+            )}
+          </aside>
+        )}
         <button
           type="button"
           onClick={(e) => {

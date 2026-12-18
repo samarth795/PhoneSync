@@ -68,7 +68,7 @@ class PairResult(BaseModel):
 class Health(BaseModel):
     ok: bool = True
     app: str = "PhoneSync"
-    stage: str = "C — save / download"
+    stage: str = "D — Wi-Fi QR upload"
     mock_mode: bool = False
 
 
@@ -130,3 +130,65 @@ class AppSettings(BaseModel):
     format: SaveFormat = SaveFormat.ORIGINAL
     live_photo: LivePhotoOption = LivePhotoOption.BOTH
     skip_existing: bool = True
+    theme: str = "auto"
+    thumbnail_size: int = 152
+
+
+class SettingsUpdate(BaseModel):
+    destination: str | None = None
+    structure: SaveStructure | None = None
+    format: SaveFormat | None = None
+    live_photo: LivePhotoOption | None = None
+    skip_existing: bool | None = None
+    theme: str | None = None
+    thumbnail_size: int | None = None
+
+
+class PhotoInfo(BaseModel):
+    name: str
+    kind: MediaKind
+    size_bytes: int
+    path: str
+    modified_at: datetime | None = None
+    width: int | None = None
+    height: int | None = None
+    camera: str | None = None
+    lens: str | None = None
+    focal_length: str | None = None
+    aperture: str | None = None
+    iso: int | None = None
+    date_taken: str | None = None
+    has_location: bool = False
+
+
+class UploadSessionRequest(BaseModel):
+    destination: str | None = None
+
+
+class ReceivedFileInfo(BaseModel):
+    name: str
+    size: int
+    at: datetime
+    skipped: bool = False
+
+
+class UploadSessionStatus(BaseModel):
+    active: bool
+    token: str | None = None
+    short_code: str | None = None
+    url: str | None = None
+    lan_ip: str | None = None
+    expires_at: datetime | None = None
+    destination: str | None = None
+    computer_name: str | None = None
+    received: list[ReceivedFileInfo] = Field(default_factory=list)
+    received_count: int = 0
+    received_bytes: int = 0
+
+
+class UploadSessionInfo(BaseModel):
+    """What the phone page may see: no token, no library, just the target."""
+
+    computer_name: str
+    destination_name: str
+    expires_at: datetime
