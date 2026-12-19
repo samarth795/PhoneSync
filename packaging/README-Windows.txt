@@ -1,17 +1,21 @@
-PhoneSync for Windows
-=====================
+PhoneSync for Windows — Developed by Samarth Kapadia
+======================================
 
-1. Install Apple's "Apple Devices" app (or iTunes) from the Microsoft Store.
-   PhoneSync needs it to talk to your iPhone over USB. (Wi-Fi upload works
-   without it.)
-2. Unzip this folder anywhere and double-click PhoneSync.exe.
-   Windows SmartScreen may warn because the app is not code-signed yet:
-   click "More info" -> "Run anyway". This is expected for now.
-3. Your browser opens PhoneSync automatically. Keep the black console
-   window open while you use it; close it to stop PhoneSync.
-4. Plug in your iPhone, unlock it, tap Trust. Or open Wi-Fi Upload and
-   scan the QR code with your iPhone camera (same Wi-Fi).
-   If Windows Firewall asks, allow PhoneSync on Private networks.
+Install (recommended): run PhoneSync-Setup.exe. It installs PhoneSync for
+your user, adds Start Menu + Desktop shortcuts, and opens it.
+Portable: unzip PhoneSync-Windows.zip anywhere and double-click PhoneSync.exe.
+
+First time, Windows SmartScreen may warn because the app is not code-signed:
+click "More info" -> "Run anyway". One time only, expected.
+
+For USB photo browsing: install Apple's free "Apple Devices" app from the
+Microsoft Store once (PhoneSync needs it to talk to the iPhone over cable).
+Wi-Fi upload works without it.
+
+Use: your browser opens PhoneSync automatically. Plug in your iPhone,
+unlock it, tap Trust — or open Wi-Fi Upload and scan the QR code with your
+iPhone camera (same Wi-Fi). If Windows Firewall asks, allow on Private
+networks. To stop PhoneSync, close its window/taskbar icon.
 
 Your photos never leave your devices. No account, no cloud upload.
-Settings are stored in %APPDATA%\PhoneSync.
+Settings: %APPDATA%\PhoneSync · Website: https://getphonesync.pages.dev

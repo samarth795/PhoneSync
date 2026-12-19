@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import mimetypes
 from pathlib import Path
 from collections.abc import AsyncIterator
@@ -13,6 +14,9 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 
 from backend.config import Settings
+from backend.diagnostics import APP_VERSION, diagnostics_payload, install_log_capture
+from backend.disk_space import free_bytes_for
+from backend.import_index import ImportIndex
 from backend.devices.android import AndroidProvider
 from backend.devices.ios import IOSProvider
 from backend.devices.mock import MockIOSProvider
@@ -31,6 +35,7 @@ from backend.models import (
     SettingsUpdate,
     SaveJobProgress,
     SaveRequest,
+    ShareTextRequest,
     UploadSessionInfo,
     UploadSessionRequest,
     UploadSessionStatus,
@@ -41,6 +46,8 @@ from backend.photo_info import photo_info
 from backend.upload_service import UploadManager, computer_name
 
 settings = Settings.from_env()
+install_log_capture()
+logger = logging.getLogger("phonesync.app")
 
 
 def build_registry() -> DeviceRegistry:
@@ -51,18 +58,23 @@ def build_registry() -> DeviceRegistry:
 
 registry = build_registry()
 settings_store = SettingsStore()
-save_manager = SaveJobManager(registry, settings_store)
-upload_manager = UploadManager(port=settings.port)
+# One dedupe index shared by cable saves and Wi-Fi receives.
+import_index = ImportIndex()
+save_manager = SaveJobManager(registry, settings_store, import_index)
+upload_manager = UploadManager(port=settings.port, import_index=import_index)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    logger.info(
+        "PhoneSync %s started (mock_mode=%s).", APP_VERSION, settings.mock_mode
+    )
     yield
 
 
 app = FastAPI(
     title="PhoneSync",
-    version="0.4.0-stage-d",
+    version=APP_VERSION,
     description="Local-first iPhone photo browser. Stage D: Wi-Fi QR upload.",
     lifespan=lifespan,
 )
@@ -76,7 +88,7 @@ app.add_middleware(
         "http://localhost:8765",
         "http://127.0.0.1:8765",
     ],
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["*"],
 )
 
@@ -345,7 +357,7 @@ async def cancel_save_job(job_id: str) -> SaveJobProgress:
 @app.post("/api/upload-session", response_model=UploadSessionStatus)
 async def create_upload_session(payload: UploadSessionRequest) -> UploadSessionStatus:
     destination = payload.destination or settings_store.load()["destination"]
-    upload_manager.create(destination)
+    upload_manager.create(destination, payload.options)
     # Remember the folder for next time, like the save dialog does.
     settings_store.save({"destination": destination})
     return UploadSessionStatus(**upload_manager.status())
@@ -375,6 +387,7 @@ async def upload_session_info(request: Request, token: str | None = None) -> Upl
         computer_name=computer_name(),
         destination_name=session.destination.name or str(session.destination),
         expires_at=session.expires_at,
+        options=session.options,
     )
 
 
@@ -389,13 +402,150 @@ async def upload_file(
         _upload_credential(request, token),
         request.client.host if request.client else "unknown",
     )
-    record = await upload_manager.store_upload(session, file, last_modified)
+    records = await upload_manager.store_upload(session, file, last_modified)
+    first = records[0]
     return {
-        "name": record.name,
-        "size": record.size,
-        "skipped": record.skipped,
+        # Backward-compatible summary of the first produced file; `files`
+        # lists every produced file (format=both produces two).
+        "name": first.name,
+        "size": first.size,
+        "skipped": all(record.skipped for record in records),
+        "relative_path": first.relative_path,
+        "files": [
+            {
+                "name": record.name,
+                "size": record.size,
+                "skipped": record.skipped,
+                "relative_path": record.relative_path,
+            }
+            for record in records
+        ],
         "received_count": len(session.received),
+        # Each successful upload extends the session (now + 30 min, 4 h cap).
+        "expires_at": session.expires_at.isoformat(),
     }
+
+
+# --- Dedupe index + diagnostics (loopback only via LAN guard) --------------
+
+
+@app.get("/api/import-index")
+async def get_import_index(device_id: str | None = None) -> dict[str, object]:
+    """Item keys already imported (verified) for a device.
+
+    Cable keys are media item ids (plus "<id>:companion" for Live Photo
+    MOVs); Wi-Fi receives are under device_id="wifi". Omitting device_id
+    returns every key, de-duplicated.
+    """
+    keys = import_index.imported_keys(device_id)
+    return {"device_id": device_id, "imported_keys": keys, "count": len(keys)}
+
+
+@app.get("/api/diagnostics")
+async def get_diagnostics() -> dict[str, object]:
+    """Copy-paste support bundle: versions, devices, counts, log tail."""
+    device_error = None
+    try:
+        devices = [d.model_dump(mode="json") for d in await registry.list_devices()]
+    except DeviceError as exc:
+        devices = []
+        device_error = exc.payload()
+    destination = settings_store.load()["destination"]
+    return diagnostics_payload(
+        devices=devices,
+        library_counts=registry.library_counts(),
+        destination=destination,
+        free_space=free_bytes_for(Path(destination).expanduser()),
+        device_error=device_error,
+    )
+
+
+# --- Share + clipboard (Wi-Fi session) --------------------------------------
+# Desktop endpoints are loopback-only (LAN guard). Phone endpoints live
+# under /api/upload/* and require the session token. Shared files/text
+# clear when the session is revoked, replaced or expires.
+
+
+@app.post("/api/share/files")
+async def share_file_desktop(file: UploadFile = File(...)) -> dict[str, object]:
+    upload_manager.require_active_session()
+    shared = await upload_manager.share.add_file(file)
+    return shared.public()
+
+
+@app.get("/api/share/files")
+async def share_files_desktop() -> dict[str, object]:
+    upload_manager.active_session()  # clears share if the session expired
+    return {"files": upload_manager.share.list_files()}
+
+
+@app.delete("/api/share/files/{file_id}")
+async def share_file_delete_desktop(file_id: str) -> dict[str, object]:
+    upload_manager.active_session()
+    if not upload_manager.share.delete_file(file_id):
+        raise DeviceError(
+            "share_file_not_found",
+            "That shared file is no longer available.",
+            status_code=404,
+        )
+    return {"deleted": True, "id": file_id}
+
+
+@app.post("/api/share/text")
+async def share_text_desktop(payload: ShareTextRequest) -> dict[str, object]:
+    upload_manager.require_active_session()
+    upload_manager.share.set_text("desktop", payload.text)
+    return upload_manager.share.text_payload()
+
+
+@app.get("/api/share/text")
+async def share_text_desktop_get() -> dict[str, object]:
+    upload_manager.active_session()
+    return upload_manager.share.text_payload()
+
+
+@app.get("/api/upload/share")
+async def share_files_phone(request: Request, token: str | None = None) -> dict[str, object]:
+    upload_manager.validate(
+        _upload_credential(request, token),
+        request.client.host if request.client else "unknown",
+    )
+    return {"files": upload_manager.share.list_files()}
+
+
+@app.get("/api/upload/share/{file_id}")
+async def share_file_download_phone(
+    file_id: str, request: Request, token: str | None = None
+):
+    upload_manager.validate(
+        _upload_credential(request, token),
+        request.client.host if request.client else "unknown",
+    )
+    shared = upload_manager.share.get_file(file_id)
+    return FileResponse(
+        shared.path, filename=shared.name, media_type=shared.content_type
+    )
+
+
+@app.get("/api/upload/text")
+async def share_text_phone(request: Request, token: str | None = None) -> dict[str, object]:
+    upload_manager.validate(
+        _upload_credential(request, token),
+        request.client.host if request.client else "unknown",
+    )
+    return upload_manager.share.text_payload()
+
+
+@app.post("/api/upload/text")
+async def share_text_phone_post(
+    payload: ShareTextRequest, request: Request, token: str | None = None
+) -> dict[str, object]:
+    upload_manager.validate(
+        _upload_credential(request, token),
+        request.client.host if request.client else "unknown",
+    )
+    upload_manager.share.set_text("phone", payload.text)
+    return upload_manager.share.text_payload()
 
 
 @app.get("/api/devices/events")

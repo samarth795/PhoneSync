@@ -1,6 +1,18 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, FolderOpen, Keyboard, Loader2 } from "lucide-react";
-import { api } from "../lib.js";
+import {
+  Activity,
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  FolderOpen,
+  Info,
+  Keyboard,
+  Loader2,
+  RefreshCw,
+} from "lucide-react";
+import { api, copyText, formatBytes } from "../lib.js";
+import { Collapsible } from "./Advanced.jsx";
+import { CoffeeButton } from "./CoffeeModal.jsx";
 
 function Segmented({ label, value, options, onChange }) {
   return (
@@ -23,6 +35,173 @@ function Segmented({ label, value, options, onChange }) {
           </button>
         ))}
       </div>
+    </div>
+  );
+}
+
+function describeValue(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  if (typeof value === "number") return value.toLocaleString();
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    if (!value.length) return "None";
+    return value
+      .map((entry) =>
+        typeof entry === "object"
+          ? [entry.name || entry.model || entry.id, entry.status].filter(Boolean).join(" · ")
+          : String(entry),
+      )
+      .join(", ");
+  }
+  if (typeof value === "object") {
+    const parts = Object.entries(value)
+      .filter(([, v]) => v !== null && v !== undefined)
+      .map(([k, v]) => `${k.replace(/_/g, " ")}: ${describeValue(v)}`);
+    return parts.length ? parts.join(" · ") : "—";
+  }
+  return String(value);
+}
+
+function describeFreeSpace(value) {
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "number") return `${formatBytes(value)} free`;
+  if (typeof value === "object") {
+    const bytes = value.free_bytes ?? value.free ?? value.available_bytes ?? value.available;
+    if (typeof bytes === "number") {
+      const total = value.total_bytes ?? value.total;
+      return total
+        ? `${formatBytes(bytes)} free of ${formatBytes(total)}`
+        : `${formatBytes(bytes)} free`;
+    }
+  }
+  return describeValue(value);
+}
+
+function DiagnosticsPanel() {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const [copied, setCopied] = useState(false);
+  const [showLog, setShowLog] = useState(false);
+
+  const load = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      setData(await api("/api/diagnostics"));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Fetch lazily the first time the panel is expanded.
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const logText = data
+    ? [
+        "PhoneSync diagnostics",
+        `App version: ${describeValue(data.app_version)}`,
+        `OS: ${describeValue(data.os)}`,
+        `Python: ${describeValue(data.python)}`,
+        `Devices: ${describeValue(data.devices)}`,
+        `Library: ${describeValue(data.library_counts)}`,
+        `Free space: ${describeFreeSpace(data.free_space)}`,
+        "",
+        "Recent log:",
+        ...(Array.isArray(data.log_tail) ? data.log_tail : []),
+      ].join("\n")
+    : "";
+
+  const copyLog = async () => {
+    if (await copyText(logText)) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } else {
+      setShowLog(true);
+      setError("Copy failed — the log is shown below; select and copy it manually.");
+    }
+  };
+
+  const rows = data
+    ? [
+        ["App version", describeValue(data.app_version)],
+        ["OS", describeValue(data.os)],
+        ["Python", describeValue(data.python)],
+        ["Devices", describeValue(data.devices)],
+        ["Library", describeValue(data.library_counts)],
+        ["Free space", describeFreeSpace(data.free_space)],
+      ]
+    : [];
+
+  return (
+    <div>
+      {loading && !data ? (
+        <p className="flex items-center gap-2 text-[14px] text-neutral-500">
+          <Loader2 size={16} className="animate-spin text-[#0a84ff]" /> Loading diagnostics…
+        </p>
+      ) : error && !data ? (
+        <p role="alert" className="text-[13.5px] font-medium text-red-500">
+          {error}
+        </p>
+      ) : data ? (
+        <>
+          <dl className="space-y-2.5 text-[14px]">
+            {rows.map(([label, value]) => (
+              <div key={label} className="flex items-start justify-between gap-4">
+                <dt className="shrink-0 text-neutral-500 dark:text-neutral-400">{label}</dt>
+                <dd className="text-right font-medium break-words">{value}</dd>
+              </div>
+            ))}
+          </dl>
+          {error && (
+            <p role="alert" className="mt-3 text-[13px] font-medium text-amber-600 dark:text-amber-400">
+              {error}
+            </p>
+          )}
+          <div className="mt-4 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={copyLog}
+              className="glass-chip flex items-center gap-1.5 rounded-full px-4 py-2 text-[13.5px] font-semibold"
+            >
+              {copied ? (
+                <CheckCircle2 size={15} className="text-emerald-500" />
+              ) : (
+                <Copy size={15} />
+              )}
+              {copied ? "Copied" : "Copy diagnostic log"}
+            </button>
+            <button
+              type="button"
+              onClick={load}
+              disabled={loading}
+              className="glass-chip flex items-center gap-1.5 rounded-full px-4 py-2 text-[13.5px] font-semibold disabled:opacity-50"
+            >
+              <RefreshCw size={15} className={loading ? "animate-spin" : ""} /> Refresh
+            </button>
+            {Array.isArray(data.log_tail) && data.log_tail.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowLog((v) => !v)}
+                aria-expanded={showLog}
+                className="glass-chip rounded-full px-4 py-2 text-[13.5px] font-semibold"
+              >
+                {showLog ? "Hide log" : "Show log"}
+              </button>
+            )}
+          </div>
+          {showLog && (
+            <pre className="nice-scroll mt-3 max-h-56 overflow-auto rounded-[14px] bg-black/[0.05] p-3.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap select-text dark:bg-white/[0.06]">
+              {logText}
+            </pre>
+          )}
+        </>
+      ) : null}
     </div>
   );
 }
@@ -177,6 +356,56 @@ export default function SettingsPage({ theme, setTheme, tileSize, setTileSize })
             onTouchEnd={(e) => update({ thumbnail_size: Number(e.target.value) })}
             className="w-full accent-[#0a84ff]"
           />
+        </section>
+
+        <section className="glass rise-in rounded-[28px] p-7">
+          <h3 className="flex items-center gap-2 text-[18px] font-bold tracking-tight">
+            <Activity size={20} className="text-[#0a84ff]" /> Diagnostics
+          </h3>
+          <p className="mt-1.5 mb-4 text-[13.5px] text-neutral-500 dark:text-neutral-400">
+            For troubleshooting — copy the log and paste it wherever you are
+            asking for help. It stays on this computer until you share it.
+          </p>
+          <Collapsible title="Show diagnostics" hint="Version, device, library and recent log">
+            <DiagnosticsPanel />
+          </Collapsible>
+        </section>
+
+        <section className="glass rise-in rounded-[28px] p-7">
+          <h3 className="flex items-center gap-2 text-[18px] font-bold tracking-tight">
+            <Info size={20} className="text-[#0a84ff]" /> About
+          </h3>
+          <dl className="mt-4 space-y-2.5 text-[14px]">
+            <div className="flex items-center justify-between gap-4">
+              <dt className="text-neutral-500 dark:text-neutral-400">App</dt>
+              <dd className="font-semibold">
+                Phone<span className="text-[#0a84ff]">Sync</span> v1.0.0
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-4">
+              <dt className="text-neutral-500 dark:text-neutral-400">Developer</dt>
+              <dd className="font-semibold">Samarth Kapadia</dd>
+            </div>
+            <div className="flex items-center justify-between gap-4">
+              <dt className="text-neutral-500 dark:text-neutral-400">Website</dt>
+              <dd>
+                <a
+                  href="https://getphonesync.pages.dev"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 font-semibold text-[#0a84ff] hover:underline"
+                >
+                  getphonesync.pages.dev <ExternalLink size={14} />
+                </a>
+              </dd>
+            </div>
+          </dl>
+          <p className="mt-4 text-[13.5px] leading-relaxed text-neutral-500 dark:text-neutral-400">
+            Local-first: your photos move between your iPhone and this computer
+            only — no cloud, no account. If PhoneSync saved you time, a coffee
+            is a lovely thank-you.
+          </p>
+          <CoffeeButton className="mt-4" />
         </section>
 
         <section className="glass rise-in rounded-[28px] p-7">

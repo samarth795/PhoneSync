@@ -1,15 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
+  Copy,
+  Download,
   ImagePlus,
   Loader2,
+  MonitorDown,
   Play,
+  Send,
   ShieldCheck,
   Trash2,
   UploadCloud,
   X,
 } from "lucide-react";
-import { formatBytes } from "../lib.js";
+import {
+  copyText,
+  formatBytes,
+  latestTextFrom,
+  normalizeShareFiles,
+  normalizeTextEntries,
+  useTransferRate,
+} from "../lib.js";
 
 function uploadOne(file, token, onProgress) {
   return new Promise((resolve, reject) => {
@@ -36,6 +47,206 @@ function uploadOne(file, token, onProgress) {
     if (file.lastModified) form.append("last_modified", String(file.lastModified));
     xhr.send(form);
   });
+}
+
+/** Files + text the computer shared into this session, plus text back. */
+function FromComputer({ token }) {
+  const [files, setFiles] = useState([]);
+  const [computerText, setComputerText] = useState(null);
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [sentTick, setSentTick] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [downloadingId, setDownloadingId] = useState(null);
+  const [error, setError] = useState(null);
+
+  const headers = { "X-Upload-Token": token };
+
+  useEffect(() => {
+    if (!token) return;
+    let cancelled = false;
+    const refresh = async () => {
+      try {
+        const [filesRes, textRes] = await Promise.all([
+          fetch("/api/upload/share", { headers }),
+          fetch("/api/upload/text", { headers }),
+        ]);
+        if (cancelled) return;
+        if (filesRes.ok) setFiles(normalizeShareFiles(await filesRes.json().catch(() => null)));
+        if (textRes.ok) {
+          const data = await textRes.json().catch(() => null);
+          setComputerText(latestTextFrom(normalizeTextEntries(data), false));
+        }
+      } catch {
+        /* keep last state; next poll retries */
+      }
+    };
+    refresh();
+    const id = setInterval(refresh, 3000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token]);
+
+  const download = async (file) => {
+    setDownloadingId(file.id);
+    setError(null);
+    try {
+      const res = await fetch(
+        `/api/upload/share/${encodeURIComponent(file.id)}?token=${encodeURIComponent(token)}`,
+        { headers },
+      );
+      if (!res.ok) throw new Error(`Download failed (${res.status})`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = file.name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const sendText = async () => {
+    const text = draft.trim();
+    if (!text || sending) return;
+    setSending(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/upload/text", {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ text, from_phone: true }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error(data?.error?.message || `Send failed (${res.status})`);
+      }
+      setDraft("");
+      setSentTick(true);
+      setTimeout(() => setSentTick(false), 1800);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const copyComputerText = async () => {
+    if (!computerText) return;
+    if (await copyText(computerText.text)) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } else {
+      setError("Copy failed — long-press the text to copy it manually.");
+    }
+  };
+
+  return (
+    <section className="glass rise-in mt-6 rounded-[28px] p-6" aria-label="From computer">
+      <h2 className="flex items-center gap-2 text-[18px] font-bold tracking-tight">
+        <MonitorDown size={20} className="text-[#bf5af2]" /> From computer
+      </h2>
+
+      {files.length > 0 ? (
+        <ul className="mt-4 space-y-2">
+          {files.map((file) => (
+            <li
+              key={file.id}
+              className="flex items-center gap-3 rounded-[16px] bg-black/[0.04] px-3.5 py-2.5 dark:bg-white/[0.06]"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[14px] font-semibold">{file.name}</span>
+                {file.size !== null && (
+                  <span className="block text-[12px] text-neutral-500 tabular-nums">
+                    {formatBytes(file.size)}
+                  </span>
+                )}
+              </span>
+              <button
+                type="button"
+                onClick={() => download(file)}
+                disabled={downloadingId === file.id}
+                aria-label={`Download ${file.name}`}
+                className="flex shrink-0 items-center gap-1.5 rounded-full bg-[#0a84ff] px-4 py-2 text-[13.5px] font-semibold text-white shadow-[0_6px_18px_rgba(10,132,255,0.4)] transition hover:bg-[#0077ed] focus-visible:ring-2 focus-visible:ring-[#0a84ff] disabled:opacity-60"
+              >
+                {downloadingId === file.id ? (
+                  <Loader2 size={15} className="animate-spin" />
+                ) : (
+                  <Download size={15} />
+                )}
+                Save
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="mt-2 text-[13.5px] text-neutral-500 dark:text-neutral-400">
+          Files sent from the computer will appear here to download.
+        </p>
+      )}
+
+      {computerText && (
+        <div className="mt-4 rounded-[16px] bg-black/[0.04] p-3.5 dark:bg-white/[0.06]">
+          <p className="text-[12.5px] font-semibold text-neutral-500 dark:text-neutral-400">
+            Text from computer
+          </p>
+          <p className="mt-1 text-[14.5px] break-words whitespace-pre-wrap select-text">
+            {computerText.text}
+          </p>
+          <button
+            type="button"
+            onClick={copyComputerText}
+            className="glass-chip mt-2.5 flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-semibold"
+          >
+            {copied ? <CheckCircle2 size={14} className="text-emerald-500" /> : <Copy size={14} />}
+            {copied ? "Copied" : "Copy"}
+          </button>
+        </div>
+      )}
+
+      <label htmlFor="phone-share-text" className="mt-5 mb-1.5 block text-[13px] font-semibold">
+        Send text to computer
+      </label>
+      <textarea
+        id="phone-share-text"
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        rows={2}
+        placeholder="Paste a link, code or note…"
+        className="w-full resize-none rounded-[14px] border border-black/10 bg-white/70 px-3.5 py-2.5 text-[15px] outline-none focus:ring-2 focus:ring-[#0a84ff]/60 dark:border-white/15 dark:bg-white/[0.07]"
+      />
+      <button
+        type="button"
+        onClick={sendText}
+        disabled={!draft.trim() || sending}
+        className="spring mt-2 flex w-full items-center justify-center gap-2 rounded-full bg-[#bf5af2] py-3 text-[15px] font-semibold text-white shadow-[0_10px_28px_rgba(191,90,242,0.45)] transition hover:brightness-110 focus-visible:ring-2 focus-visible:ring-[#bf5af2] disabled:opacity-50"
+      >
+        {sending ? (
+          <Loader2 size={17} className="animate-spin" />
+        ) : sentTick ? (
+          <CheckCircle2 size={17} />
+        ) : (
+          <Send size={17} />
+        )}
+        {sentTick ? "Sent to computer" : "Send text to computer"}
+      </button>
+
+      {error && (
+        <p role="alert" className="mt-3 rounded-[12px] bg-red-500/12 px-3.5 py-2.5 text-[13px] font-medium text-red-600 dark:text-red-400">
+          {error}
+        </p>
+      )}
+    </section>
+  );
 }
 
 export default function UploadPage() {
@@ -80,6 +291,11 @@ export default function UploadPage() {
     const loaded = items.reduce((s, i) => s + i.progress * i.file.size, 0);
     return totalBytes ? loaded / totalBytes : 0;
   }, [items, totalBytes]);
+  const { rateLabel, etaLabel } = useTransferRate(
+    Math.round(overall * totalBytes),
+    totalBytes,
+    sending,
+  );
   const finished = items.length > 0 && items.every((i) => i.state === "done" || i.state === "error");
   const succeeded = items.filter((i) => i.state === "done").length;
 
@@ -300,6 +516,11 @@ export default function UploadPage() {
                 <p className="mt-4 text-center text-[13.5px] font-medium text-neutral-500 tabular-nums dark:text-neutral-400">
                   {items.length} selected · {formatBytes(totalBytes)}
                   {sending && ` · ${Math.round(overall * 100)}% sent`}
+                  {sending && rateLabel && (
+                    <span className="font-semibold text-[#0a84ff]">
+                      {` · ${rateLabel}${etaLabel ? ` · ${etaLabel}` : ""}`}
+                    </span>
+                  )}
                 </p>
                 {sending && (
                   <div className="mt-2 h-2 overflow-hidden rounded-full bg-black/10 dark:bg-white/12" role="progressbar" aria-valuenow={Math.round(overall * 100)} aria-valuemin="0" aria-valuemax="100">
@@ -327,6 +548,8 @@ export default function UploadPage() {
             )}
           </>
         )}
+
+        {info && !checking && <FromComputer token={token} />}
 
         <footer className="mt-auto pt-10 text-center text-[12.5px] leading-relaxed text-neutral-400">
           <p className="flex items-center justify-center gap-1.5 font-medium">

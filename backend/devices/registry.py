@@ -152,6 +152,23 @@ class DeviceRegistry:
                 result.append(by_id[item_id])
         return result
 
+    def library_counts(self) -> dict[str, dict[str, int]]:
+        """Counts from the RAM index only; never triggers a device scan.
+
+        Empty dict when no library has been scanned yet (diagnostics
+        reports counts only "if known").
+        """
+        counts: dict[str, dict[str, int]] = {}
+        for device_id, entry in self._index.items():
+            per_kind = {"total": len(entry.items), "photo": 0, "video": 0,
+                        "live_photo": 0, "screenshots": 0}
+            for item in entry.items:
+                per_kind[item.kind.value] += 1
+                if item.is_screenshot:
+                    per_kind["screenshots"] += 1
+            counts[device_id] = per_kind
+        return counts
+
     def provider_for(self, device_id: str) -> DeviceProvider:
         for provider in self.providers:
             if provider.owns(device_id):

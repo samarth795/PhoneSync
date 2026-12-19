@@ -3,7 +3,10 @@ from __future__ import annotations
 from datetime import datetime
 from enum import Enum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from backend.filename_template import DEFAULT_TEMPLATE, validate_filename_template
+from backend.screenshot import is_screenshot as _is_screenshot_heuristic
 
 
 class DeviceStatus(str, Enum):
@@ -44,6 +47,20 @@ class MediaItem(BaseModel):
     modified_at: datetime | None = None
     companion_path: str | None = None
     companion_size_bytes: int | None = Field(default=None, ge=0)
+    # Pixel dimensions when known from metadata (usually unknown over AFC).
+    width: int | None = Field(default=None, ge=1)
+    height: int | None = Field(default=None, ge=1)
+    # Heuristic (see backend/screenshot.py): PNG + screenshot-like name or
+    # known iPhone screenshot dimensions. Computed when not set explicitly.
+    is_screenshot: bool = False
+
+    @model_validator(mode="after")
+    def _flag_screenshot(self) -> "MediaItem":
+        if not self.is_screenshot:
+            self.is_screenshot = _is_screenshot_heuristic(
+                self.name, self.extension, self.width, self.height, self.path
+            )
+        return self
 
     @property
     def total_size_bytes(self) -> int:
@@ -89,6 +106,11 @@ class LivePhotoOption(str, Enum):
     VIDEO = "video"
 
 
+def _validate_template_field(value: object) -> str:
+    # ValueError from the helper becomes a 422 at the API layer.
+    return validate_filename_template(value)
+
+
 class SaveRequest(BaseModel):
     item_ids: list[str] = Field(min_length=1)
     destination: str
@@ -97,6 +119,13 @@ class SaveRequest(BaseModel):
     live_photo: LivePhotoOption = LivePhotoOption.BOTH
     skip_existing: bool = True
     delete_after: bool = False
+    # Stem template: {original} {date} {time} {index}; extension is kept.
+    filename_template: str = DEFAULT_TEMPLATE
+
+    @field_validator("filename_template")
+    @classmethod
+    def _check_filename_template(cls, value: object) -> str:
+        return _validate_template_field(value)
 
 
 class SaveJobState(str, Enum):
@@ -121,6 +150,9 @@ class SaveJobProgress(BaseModel):
     bytes_total: int = 0
     current_name: str | None = None
     errors: list[str] = Field(default_factory=list)
+    # Low-disk-space heads-up at job creation (None when space is fine).
+    warning: str | None = None
+    free_bytes: int | None = None
 
 
 class AppSettings(BaseModel):
@@ -132,6 +164,8 @@ class AppSettings(BaseModel):
     skip_existing: bool = True
     theme: str = "auto"
     thumbnail_size: int = 152
+    # Last 5 destinations used (save + Wi-Fi), most recent first.
+    recent_destinations: list[str] = Field(default_factory=list)
 
 
 class SettingsUpdate(BaseModel):
@@ -161,8 +195,44 @@ class PhotoInfo(BaseModel):
     has_location: bool = False
 
 
+class UploadSize(str, Enum):
+    """Max dimension for JPG conversion (never upscales)."""
+
+    ORIGINAL = "original"
+    LARGE = "large"  # 2048 px
+    MEDIUM = "medium"  # 1024 px
+
+
+class UploadNaming(str, Enum):
+    KEEP = "keep"  # keep names, except UUID stems are always renamed
+    DATETIME = "datetime"  # IMG_YYYYMMDD_HHMMSS for every file
+
+
+class UploadOptions(BaseModel):
+    """How Wi-Fi-received files are stored. Bad enum values -> 422."""
+
+    format: SaveFormat = SaveFormat.ORIGINAL
+    size: UploadSize = UploadSize.ORIGINAL
+    structure: SaveStructure = SaveStructure.FLAT
+    naming: UploadNaming = UploadNaming.KEEP
+    # Stem template applied after naming decides the base stem (keep /
+    # datetime / UUID rename): {original} is that base stem.
+    filename_template: str = DEFAULT_TEMPLATE
+
+    @field_validator("filename_template")
+    @classmethod
+    def _check_filename_template(cls, value: object) -> str:
+        return _validate_template_field(value)
+
+
 class UploadSessionRequest(BaseModel):
     destination: str | None = None
+    options: UploadOptions = Field(default_factory=UploadOptions)
+
+    @field_validator("options", mode="before")
+    @classmethod
+    def _options_none_means_defaults(cls, value: object) -> object:
+        return {} if value is None else value
 
 
 class ReceivedFileInfo(BaseModel):
@@ -170,6 +240,9 @@ class ReceivedFileInfo(BaseModel):
     size: int
     at: datetime
     skipped: bool = False
+    # Path relative to the session destination, e.g. "2024/01/IMG_1.JPG"
+    # with structure=year_month, else just the name.
+    relative_path: str | None = None
 
 
 class UploadSessionStatus(BaseModel):
@@ -184,6 +257,10 @@ class UploadSessionStatus(BaseModel):
     received: list[ReceivedFileInfo] = Field(default_factory=list)
     received_count: int = 0
     received_bytes: int = 0
+    options: UploadOptions = Field(default_factory=UploadOptions)
+    # Low-disk-space heads-up at session creation (None when space is fine).
+    warning: str | None = None
+    free_bytes: int | None = None
 
 
 class UploadSessionInfo(BaseModel):
@@ -192,3 +269,13 @@ class UploadSessionInfo(BaseModel):
     computer_name: str
     destination_name: str
     expires_at: datetime
+    options: UploadOptions = Field(default_factory=UploadOptions)
+
+
+class ShareTextRequest(BaseModel):
+    """Clipboard snippet shared desktop->phone or phone->desktop.
+
+    Empty text clears that direction's snippet.
+    """
+
+    text: str = Field(default="", max_length=100_000)

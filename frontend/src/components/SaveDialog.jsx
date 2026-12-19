@@ -7,7 +7,14 @@ import {
   Loader2,
   X,
 } from "lucide-react";
-import { api, formatBytes } from "../lib.js";
+import {
+  DEFAULT_TEMPLATE,
+  api,
+  formatBytes,
+  loadTemplate,
+  useTransferRate,
+} from "../lib.js";
+import { Collapsible, TemplateField } from "./Advanced.jsx";
 
 function Segmented({ label, value, onChange, options }) {
   return (
@@ -76,6 +83,7 @@ export default function SaveDialog({ deviceId, items, onClose, onDone }) {
   const [format, setFormat] = useState("original");
   const [livePhoto, setLivePhoto] = useState("both");
   const [skipExisting, setSkipExisting] = useState(true);
+  const [template, setTemplate] = useState(loadTemplate);
   const [deleteAfter, setDeleteAfter] = useState(false);
   const [deleteConfirmed, setDeleteConfirmed] = useState(false);
   const [error, setError] = useState(null);
@@ -153,6 +161,8 @@ export default function SaveDialog({ deviceId, items, onClose, onDone }) {
           live_photo: livePhoto,
           skip_existing: skipExisting,
           delete_after: deleteAfter,
+          template: template.trim() || DEFAULT_TEMPLATE,
+          filename_template: template.trim() || DEFAULT_TEMPLATE,
         }),
       });
       setJob(created);
@@ -195,6 +205,12 @@ export default function SaveDialog({ deviceId, items, onClose, onDone }) {
       setError(err.message);
     }
   };
+
+  const { rateLabel, etaLabel } = useTransferRate(
+    job?.bytes_done || 0,
+    job?.bytes_total || 0,
+    phase === "running",
+  );
 
   const percent =
     job && job.bytes_total > 0
@@ -319,6 +335,18 @@ export default function SaveDialog({ deviceId, items, onClose, onDone }) {
               onChange={setSkipExisting}
             />
 
+            <Collapsible
+              title="Advanced"
+              hint={
+                template.trim() && template.trim() !== DEFAULT_TEMPLATE
+                  ? `Filenames: ${template.trim()}`
+                  : "Filename template"
+              }
+              defaultOpen={Boolean(template.trim() && template.trim() !== DEFAULT_TEMPLATE)}
+            >
+              <TemplateField value={template} onChange={setTemplate} id="save-filename-template" />
+            </Collapsible>
+
             <div className={deleteAfter ? "rounded-[16px] bg-red-500/[0.07] p-3.5" : ""}>
               <Toggle
                 label="Delete from iPhone after saving"
@@ -404,6 +432,11 @@ export default function SaveDialog({ deviceId, items, onClose, onDone }) {
                 </p>
                 <p className="text-[13px] text-neutral-500 tabular-nums dark:text-neutral-400">
                   {job.saved} saved · {job.skipped} skipped · {job.failed} failed
+                </p>
+                <p className="text-[13px] font-medium text-[#0a84ff] tabular-nums" aria-live="polite">
+                  {rateLabel
+                    ? `${rateLabel}${etaLabel ? ` · ${etaLabel}` : ""}`
+                    : "Measuring speed…"}
                 </p>
               </div>
             </div>

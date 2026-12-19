@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
+import logging
 import os
 import posixpath
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from backend.disk_space import check_free_space
 from backend.errors import DeviceError
+from backend.filename_template import render_filename, validate_filename_template
+from backend.import_index import ImportIndex, sha256_bytes, sha256_file
 from backend.models import (
     LivePhotoOption,
     MediaItem,
@@ -23,6 +28,8 @@ from backend.settings_store import SettingsStore
 
 JPEG_EXTENSIONS = {"jpg", "jpeg"}
 
+logger = logging.getLogger("phonesync.save")
+
 
 @dataclass
 class _Output:
@@ -32,6 +39,11 @@ class _Output:
     source_size: int
     dest_name: str
     convert_to_jpg: bool = False
+    companion: bool = False  # Live Photo MOV (its own dedupe-index key)
+
+    @property
+    def is_original(self) -> bool:
+        return not self.convert_to_jpg
 
 
 @dataclass
@@ -74,7 +86,14 @@ def _convert_to_jpeg_full(data: bytes) -> bytes:
         return out.getvalue()
 
 
-def plan_outputs(item: MediaItem, request: SaveRequest) -> list[_Output]:
+def plan_outputs(
+    item: MediaItem, request: SaveRequest, index: int = 1
+) -> list[_Output]:
+    """Outputs for one item; filename_template renders every stem.
+
+    ``index`` is the item's 1-based position in the save job, so a Live
+    Photo's still, JPG and companion MOV all share one rendered stem.
+    """
     stem = posixpath.splitext(item.name)[0]
     outputs: list[_Output] = []
 
@@ -102,10 +121,18 @@ def plan_outputs(item: MediaItem, request: SaveRequest) -> list[_Output]:
                         item.companion_path,
                         item.companion_size_bytes or 0,
                         posixpath.basename(item.companion_path),
+                        companion=True,
                     )
                 )
     else:
         outputs.extend(still_outputs())
+    for output in outputs:
+        output.dest_name = render_filename(
+            request.filename_template,
+            output.dest_name,
+            when=item.modified_at,
+            index=index,
+        )
     return outputs
 
 
@@ -122,12 +149,27 @@ def destination_dir(item: MediaItem, request: SaveRequest) -> Path:
 class SaveJobManager:
     """One save job at a time per device, streamed chunk by chunk to disk."""
 
-    def __init__(self, registry, settings_store: SettingsStore) -> None:
+    def __init__(
+        self,
+        registry,
+        settings_store: SettingsStore,
+        import_index: ImportIndex | None = None,
+    ) -> None:
         self.registry = registry
         self.settings = settings_store
+        self.import_index = import_index or ImportIndex()
         self._jobs: dict[str, _Job] = {}
 
     async def start(self, device_id: str, request: SaveRequest) -> SaveJobProgress:
+        try:
+            validate_filename_template(request.filename_template)
+        except ValueError as exc:
+            raise DeviceError(
+                "invalid_filename_template",
+                str(exc),
+                action="Use {original}, {date}, {time} and/or {index}.",
+                status_code=422,
+            ) from exc
         destination = Path(request.destination).expanduser()
         if not destination.is_absolute():
             raise DeviceError(
@@ -152,6 +194,8 @@ class SaveJobManager:
         bytes_total = sum(
             output.source_size for item in items for output in plan_outputs(item, request)
         )
+        # Warn below 500 MB free; hard-block (507) below 50 MB.
+        warning, free_bytes = check_free_space(destination)
         job_id = uuid.uuid4().hex[:12]
         progress = SaveJobProgress(
             job_id=job_id,
@@ -160,6 +204,8 @@ class SaveJobManager:
             destination=str(destination),
             total=len(items),
             bytes_total=bytes_total,
+            warning=warning,
+            free_bytes=free_bytes,
         )
         job = _Job(progress=progress, request=request, items=items)
         self._jobs[job_id] = job
@@ -172,6 +218,9 @@ class SaveJobManager:
                 "live_photo": request.live_photo.value,
                 "skip_existing": request.skip_existing,
             }
+        )
+        logger.info(
+            "Save started: %d item(s) to %s", len(items), destination
         )
         job.task = asyncio.create_task(self._run(job))
         return progress
@@ -202,12 +251,12 @@ class SaveJobManager:
     async def _run(self, job: _Job) -> None:
         progress = job.progress
         try:
-            for item in job.items:
+            for position, item in enumerate(job.items, start=1):
                 if job.cancel_event.is_set():
                     progress.state = SaveJobState.CANCELLED
                     break
                 progress.current_name = item.name
-                await self._save_item(job, item)
+                await self._save_item(job, item, position)
                 progress.done += 1
                 if job.cancel_event.is_set():
                     progress.state = SaveJobState.CANCELLED
@@ -222,14 +271,24 @@ class SaveJobManager:
             progress.errors.append(str(exc))
         finally:
             progress.current_name = None
+            logger.info(
+                "Save %s: saved=%d skipped=%d failed=%d deleted=%d destination=%s",
+                progress.state.value, progress.saved, progress.skipped,
+                progress.failed, progress.deleted, progress.destination,
+            )
 
-    async def _save_item(self, job: _Job, item: MediaItem) -> None:
+    async def _save_item(self, job: _Job, item: MediaItem, index: int = 1) -> None:
         progress = job.progress
         request = job.request
         provider = self.registry.provider_for(progress.device_id)
-        outputs = plan_outputs(item, request)
+        outputs = plan_outputs(item, request, index=index)
         folder = destination_dir(item, request)
-        saved_sources: list[str] = []
+        # Sources whose saved bytes are checksum-verified (this job, or a
+        # previous verified import in the dedupe index). delete_after may
+        # only delete these — never a merely same-name/same-size file that
+        # happened to already sit at the destination.
+        verified_sources: list[str] = []
+        unverified_sources: list[str] = []
         skipped_all = bool(outputs)
         failed = False
 
@@ -237,16 +296,39 @@ class SaveJobManager:
             if job.cancel_event.is_set():
                 progress.state = SaveJobState.CANCELLED
                 return
+            index_key = None
+            if output.is_original:
+                index_key = item.id + (":companion" if output.companion else "")
             try:
                 folder.mkdir(parents=True, exist_ok=True)
+                if (
+                    request.skip_existing
+                    and index_key is not None
+                    and self.import_index.is_imported(progress.device_id, index_key)
+                ):
+                    # Already imported (verified) earlier, even if the
+                    # destination folder has changed since.
+                    progress.bytes_done += output.source_size
+                    verified_sources.append(output.source_path)
+                    continue
                 target, skip = self._resolve_target(folder, output, request.skip_existing)
                 if skip:
                     progress.bytes_done += output.source_size
-                    saved_sources.append(output.source_path)
+                    unverified_sources.append(output.source_path)
                     continue
                 skipped_all = False
-                await self._write_output(job, item, output, target)
-                saved_sources.append(output.source_path)
+                saved_sha256 = await self._write_output(job, item, output, target)
+                verified_sources.append(output.source_path)
+                if index_key is not None:
+                    self.import_index.record(
+                        device_id=progress.device_id,
+                        item_key=index_key,
+                        name=target.name,
+                        size=target.stat().st_size,
+                        sha256=saved_sha256,
+                        destination=str(target),
+                        source="cable",
+                    )
             except _SaveCancelled:
                 progress.state = SaveJobState.CANCELLED
                 return
@@ -263,16 +345,20 @@ class SaveJobManager:
         else:
             progress.saved += 1
 
-        if request.delete_after and saved_sources:
-            # Only delete device files whose content was actually saved
-            # (or already existed at the destination with the same size).
-            for source in dict.fromkeys(saved_sources):
+        if request.delete_after:
+            for source in dict.fromkeys(verified_sources):
                 try:
                     await provider.delete_file(progress.device_id, source)
                     progress.deleted += 1
                 except Exception as exc:
                     progress.errors.append(
                         f"Saved, but could not delete {posixpath.basename(source)} from iPhone: {exc}"
+                    )
+            for source in dict.fromkeys(unverified_sources):
+                if source not in verified_sources:
+                    progress.errors.append(
+                        f"Kept {posixpath.basename(source)} on iPhone: the file "
+                        "already at the destination was not checksum-verified."
                     )
 
     @staticmethod
@@ -293,7 +379,15 @@ class SaveJobManager:
 
     async def _write_output(
         self, job: _Job, item: MediaItem, output: _Output, target: Path
-    ) -> None:
+    ) -> str:
+        """Write one output and return its verified sha256.
+
+        Originals are hashed while streaming from the phone; conversions
+        are hashed from the converted bytes. After the atomic replace the
+        saved file is read back and hashed again — a mismatch removes the
+        file and fails the item, so it is never marked imported and never
+        deleted from the phone.
+        """
         progress = job.progress
         provider = self.registry.provider_for(progress.device_id)
         partial = target.with_name(target.name + ".part")
@@ -303,9 +397,12 @@ class SaveJobManager:
                 if job.cancel_event.is_set():
                     raise _SaveCancelled
                 jpeg = await asyncio.to_thread(_convert_to_jpeg_full, data)
+                expected_sha256 = sha256_bytes(jpeg)
                 partial.write_bytes(jpeg)
                 progress.bytes_done += output.source_size
             else:
+                hasher = hashlib.sha256()
+                written = 0
                 with partial.open("wb") as handle:
                     async for chunk in provider.stream_file(
                         progress.device_id, output.source_path, 0, output.source_size
@@ -313,15 +410,30 @@ class SaveJobManager:
                         if job.cancel_event.is_set():
                             raise _SaveCancelled
                         handle.write(chunk)
+                        hasher.update(chunk)
+                        written += len(chunk)
                         progress.bytes_done += len(chunk)
+                if written != output.source_size:
+                    raise RuntimeError(
+                        f"Transfer incomplete: expected {output.source_size} "
+                        f"bytes, received {written}."
+                    )
+                expected_sha256 = hasher.hexdigest()
             os.replace(partial, target)
             if item.modified_at is not None:
                 timestamp = item.modified_at.timestamp()
                 os.utime(target, (timestamp, timestamp))
+            saved_sha256 = await asyncio.to_thread(sha256_file, target)
+            if saved_sha256 != expected_sha256:
+                target.unlink(missing_ok=True)
+                raise RuntimeError(
+                    "Checksum verification failed for the saved file; "
+                    "it was removed and not marked as imported."
+                )
+            return saved_sha256
         except BaseException:
             partial.unlink(missing_ok=True)
             raise
-
 
 class _SaveCancelled(Exception):
     pass

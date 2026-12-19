@@ -21,6 +21,7 @@ lan_client = TestClient(app, client=("192.168.1.50", 12345))
 @pytest.fixture(autouse=True)
 def isolated(tmp_path: Path, monkeypatch):
     app_module.settings_store.path = tmp_path / "settings.json"
+    app_module.import_index.path = tmp_path / "import_index.db"
     monkeypatch.setattr(upload_manager, "_detect_lan_ip", lambda: "192.168.1.20")
     upload_manager.revoke()
     upload_manager._failures.clear()

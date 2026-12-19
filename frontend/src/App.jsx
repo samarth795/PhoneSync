@@ -9,6 +9,7 @@ import {
   ListChecks,
   Loader2,
   Moon,
+  Sparkles,
   RefreshCw,
   Search,
   Settings,
@@ -22,6 +23,7 @@ import Preview from "./components/Preview.jsx";
 import SaveDialog from "./components/SaveDialog.jsx";
 import WifiUpload from "./components/WifiUpload.jsx";
 import SettingsPage from "./components/SettingsPage.jsx";
+import { CoffeeButton } from "./components/CoffeeModal.jsx";
 import { api, formatBytes, groupByDate, thumbUrl } from "./lib.js";
 
 const NAV = [
@@ -35,20 +37,42 @@ const NAV = [
 ];
 
 function useTheme() {
+  // `theme` is the stored preference: "auto" | "light" | "dark".
+  // `effectiveTheme` is what is actually on screen right now, resolving
+  // "auto" against the OS. The toolbar toggles against the effective
+  // theme so one click always flips visibly (previously it cycled
+  // dark -> light -> auto, so from auto-dark the first click landed on
+  // explicit dark and nothing appeared to change). Auto stays available
+  // in Settings.
   const [theme, setTheme] = useState(() => localStorage.getItem("phonesync-theme") || "auto");
+  const [systemDark, setSystemDark] = useState(
+    () => window.matchMedia("(prefers-color-scheme: dark)").matches,
+  );
+  useEffect(() => {
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = (event) => setSystemDark(event.matches);
+    setSystemDark(media.matches);
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
+  const effectiveTheme =
+    theme === "dark" || (theme === "auto" && systemDark) ? "dark" : "light";
   useEffect(() => {
     localStorage.setItem("phonesync-theme", theme);
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const apply = () =>
-      document.documentElement.classList.toggle(
-        "dark",
-        theme === "dark" || (theme === "auto" && media.matches),
-      );
-    apply();
-    media.addEventListener("change", apply);
-    return () => media.removeEventListener("change", apply);
-  }, [theme]);
-  return [theme, setTheme];
+    document.documentElement.classList.toggle("dark", effectiveTheme === "dark");
+  }, [theme, effectiveTheme]);
+  const toggleTheme = useCallback(() => {
+    const next = effectiveTheme === "dark" ? "light" : "dark";
+    setTheme(next);
+    // Keep the backend copy in sync so opening Settings (which reads
+    // /api/settings) does not revert the toolbar choice.
+    api("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ theme: next }),
+    }).catch(() => {});
+  }, [effectiveTheme]);
+  return [theme, setTheme, effectiveTheme, toggleTheme];
 }
 
 function StatusBadge({ device }) {
@@ -128,7 +152,7 @@ function EmptyState({ device, pairing, onPair, error }) {
 }
 
 export default function App() {
-  const [theme, setTheme] = useTheme();
+  const [theme, setTheme, effectiveTheme, toggleTheme] = useTheme();
   const [view, setView] = useState("photos");
   const [devices, setDevices] = useState([]);
   const [deviceError, setDeviceError] = useState(null);
@@ -144,6 +168,8 @@ export default function App() {
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [saveItems, setSaveItems] = useState(null);
   const [mediaFilter, setMediaFilter] = useState("all");
+  const [importedKeys, setImportedKeys] = useState(null); // Set of item ids, null = unknown
+  const [newOnly, setNewOnly] = useState(false);
   const [yearFilter, setYearFilter] = useState("all");
   const [sortOrder, setSortOrder] = useState("newest");
   const [showOnboarding, setShowOnboarding] = useState(
@@ -171,6 +197,15 @@ export default function App() {
     }
   }, []);
 
+  const loadImportIndex = useCallback(async (deviceId) => {
+    try {
+      const data = await api(`/api/import-index?device_id=${encodeURIComponent(deviceId)}`);
+      setImportedKeys(new Set(data?.imported_keys || []));
+    } catch {
+      setImportedKeys(null); // unknown — New-only stays disabled rather than guessing
+    }
+  }, []);
+
   // Live plug/unplug/trust updates.
   useEffect(() => {
     let source;
@@ -195,6 +230,7 @@ export default function App() {
   useEffect(() => {
     if (connected && loadedForRef.current !== device.id) {
       loadPhotos(device.id);
+      loadImportIndex(device.id);
     }
     if (!connected && loadedForRef.current) {
       loadedForRef.current = null;
@@ -202,8 +238,10 @@ export default function App() {
       setPreviewIndex(null);
       setSelectionMode(false);
       setSelectedIds(new Set());
+      setImportedKeys(null);
+      setNewOnly(false);
     }
-  }, [connected, device?.id, loadPhotos]);
+  }, [connected, device?.id, loadPhotos, loadImportIndex]);
 
   const pair = async () => {
     if (!device) return;
@@ -254,6 +292,8 @@ export default function App() {
     if (mediaFilter === "photos") list = list.filter((i) => i.kind === "photo");
     if (mediaFilter === "videos") list = list.filter((i) => i.kind === "video");
     if (mediaFilter === "live") list = list.filter((i) => i.kind === "live_photo");
+    if (mediaFilter === "screenshots") list = list.filter((i) => i.is_screenshot);
+    if (newOnly && importedKeys) list = list.filter((i) => !importedKeys.has(i.id));
     if (yearFilter !== "all")
       list = list.filter(
         (i) => i.modified_at && new Date(i.modified_at).getFullYear() === Number(yearFilter),
@@ -264,7 +304,19 @@ export default function App() {
       list = list.filter((i) => i.name.toLowerCase().includes(q));
     }
     return sortOrder === "oldest" ? [...list].reverse() : list;
-  }, [items, view, album, query, mediaFilter, yearFilter, sortOrder]);
+  }, [items, view, album, query, mediaFilter, yearFilter, sortOrder, newOnly, importedKeys]);
+
+  const newCount = useMemo(
+    () => (importedKeys ? items.filter((i) => !importedKeys.has(i.id)).length : null),
+    [items, importedKeys],
+  );
+  const visibleNewIds = useMemo(
+    () =>
+      importedKeys
+        ? visibleItems.filter((i) => !importedKeys.has(i.id)).map((i) => i.id)
+        : [],
+    [visibleItems, importedKeys],
+  );
 
   const years = useMemo(() => {
     const set = new Set();
@@ -453,15 +505,19 @@ export default function App() {
           })}
         </nav>
 
+        <div className="px-3 pt-2">
+          <CoffeeButton className="w-full" />
+        </div>
+
         <div className="px-5 py-4 text-[12px] leading-relaxed text-neutral-400">
           {connected ? (
             <>
               {counts.total.toLocaleString()} items · {formatBytes(counts.bytes)}
               <br />
-              Nothing is copied until you save. Built by Samarth Kapadia.
+              Nothing is copied until you save.
             </>
           ) : (
-            "Local-first. Photos stay on your devices. Built by Samarth Kapadia."
+            "Local-first. Photos stay on your devices."
           )}
         </div>
       </aside>
@@ -520,6 +576,22 @@ export default function App() {
                 </button>
                 <button
                   type="button"
+                  disabled={visibleNewIds.length === 0}
+                  onClick={() =>
+                    setSelectedIds((prev) => new Set([...prev, ...visibleNewIds]))
+                  }
+                  title={
+                    importedKeys
+                      ? "Add every not-yet-imported item in this view to the selection"
+                      : "Import history unavailable"
+                  }
+                  className="flex items-center gap-1.5 rounded-full bg-black/[0.05] px-4 py-2 text-[13.5px] font-semibold transition hover:bg-black/[0.09] focus-visible:ring-2 focus-visible:ring-[#0a84ff] disabled:opacity-40 dark:bg-white/[0.09]"
+                >
+                  <Sparkles size={15} className="text-[#bf5af2]" />
+                  Select new{visibleNewIds.length > 0 && ` (${visibleNewIds.length.toLocaleString()})`}
+                </button>
+                <button
+                  type="button"
                   onClick={exitSelection}
                   className="rounded-full bg-[#0a84ff] px-4 py-2 text-[13.5px] font-semibold text-white transition hover:bg-[#0077ed] focus-visible:ring-2 focus-visible:ring-[#0a84ff]"
                 >
@@ -538,7 +610,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => device && loadPhotos(device.id, true)}
+            onClick={() => { if (device) { loadPhotos(device.id, true); loadImportIndex(device.id); } }}
             disabled={!connected || loading}
             aria-label="Refresh library"
             className="flex h-9 w-9 items-center justify-center rounded-full bg-black/[0.05] transition hover:bg-black/[0.09] focus-visible:ring-2 focus-visible:ring-[#0a84ff] disabled:opacity-40 dark:bg-white/[0.09] dark:hover:bg-white/[0.14]"
@@ -547,12 +619,12 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => setTheme(theme === "dark" ? "light" : theme === "light" ? "auto" : "dark")}
-            aria-label={`Theme: ${theme}. Activate to change.`}
-            title={`Theme: ${theme}`}
+            onClick={toggleTheme}
+            aria-label={`Theme: ${theme}, currently ${effectiveTheme}. Switch to ${effectiveTheme === "dark" ? "light" : "dark"}.`}
+            title={`Theme: ${theme} (${effectiveTheme}) — click for ${effectiveTheme === "dark" ? "light" : "dark"}`}
             className="flex h-9 w-9 items-center justify-center rounded-full bg-black/[0.05] transition hover:bg-black/[0.09] focus-visible:ring-2 focus-visible:ring-[#0a84ff] dark:bg-white/[0.09] dark:hover:bg-white/[0.14]"
           >
-            {theme === "dark" ? <Moon size={16} /> : <Sun size={16} />}
+            {effectiveTheme === "dark" ? <Moon size={16} /> : <Sun size={16} />}
           </button>
         </header>
 
@@ -563,6 +635,7 @@ export default function App() {
               ["photos", "Photos"],
               ["videos", "Videos"],
               ["live", "Live"],
+              ["screenshots", "Screenshots"],
             ].map(([value, label]) => (
               <button
                 key={value}
@@ -598,13 +671,43 @@ export default function App() {
             >
               {sortOrder === "newest" ? "Newest first" : "Oldest first"}
             </button>
-            {(mediaFilter !== "all" || yearFilter !== "all" || query) && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={newOnly}
+              disabled={!importedKeys}
+              onClick={() => setNewOnly((v) => !v)}
+              title={
+                importedKeys
+                  ? "Show only items you have not imported yet"
+                  : "Import history unavailable"
+              }
+              className={`spring flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-semibold focus-visible:ring-2 focus-visible:ring-[#0a84ff] disabled:opacity-40 ${
+                newOnly
+                  ? "bg-[#bf5af2] text-white shadow-[0_6px_18px_rgba(191,90,242,0.45)]"
+                  : "bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.09]"
+              }`}
+            >
+              <Sparkles size={14} />
+              New only
+              {newCount !== null && (
+                <span
+                  className={`rounded-full px-1.5 py-px text-[11.5px] font-bold tabular-nums ${
+                    newOnly ? "bg-white/25 text-white" : "bg-[#bf5af2]/15 text-[#bf5af2]"
+                  }`}
+                >
+                  {newCount.toLocaleString()} new
+                </span>
+              )}
+            </button>
+            {(mediaFilter !== "all" || yearFilter !== "all" || query || newOnly) && (
               <button
                 type="button"
                 onClick={() => {
                   setMediaFilter("all");
                   setYearFilter("all");
                   setQuery("");
+                  setNewOnly(false);
                 }}
                 className="text-[13px] font-semibold text-[#0a84ff] hover:underline"
               >
@@ -614,7 +717,14 @@ export default function App() {
           </div>
         )}
 
-        {view === "wifi" ? (
+        {view === "settings" ? (
+          <SettingsPage
+            theme={theme}
+            setTheme={setTheme}
+            tileSize={tileSize}
+            setTileSize={setTileSize}
+          />
+        ) : view === "wifi" ? (
           <WifiUpload />
         ) : visibleItems.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center px-8 text-center">
@@ -623,7 +733,11 @@ export default function App() {
             <p className="mt-1.5 max-w-sm text-[14.5px] text-neutral-500">
               {query
                 ? `No filenames match “${query}”.`
-                : "No items in this view. iCloud-only photos appear after they download to the iPhone."}
+                : newOnly
+                  ? "Everything here has already been imported. Turn off New only to see it all."
+                  : mediaFilter === "screenshots"
+                    ? "No screenshots in this view."
+                    : "No items in this view. iCloud-only photos appear after they download to the iPhone."}
             </p>
           </div>
         ) : (
@@ -632,7 +746,7 @@ export default function App() {
             groups={groups}
             tileSize={tileSize}
             onOpen={openItem}
-            resetKey={`${view}-${album || ""}-${query}`}
+            resetKey={`${view}-${album || ""}-${query}-${mediaFilter}-${newOnly}`}
             selectionMode={selectionMode}
             selectedIds={selectedIds}
             onToggleSelect={toggleSelect}
@@ -728,7 +842,7 @@ export default function App() {
           deviceId={device.id}
           items={saveItems}
           onClose={() => setSaveItems(null)}
-          onDone={() => exitSelection()}
+          onDone={() => { exitSelection(); if (device) loadImportIndex(device.id); }}
         />
       )}
     </div>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ChevronLeft, ChevronRight, Download, Info, Loader2, MapPin, Sparkles, X } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Copy, Download, Info, Loader2, MapPin, Sparkles, X } from "lucide-react";
 import { api, formatBytes, formatDate, previewUrl } from "../lib.js";
 
 export default function Preview({ deviceId, items, index, onClose, onNavigate, onSave }) {
@@ -7,6 +7,7 @@ export default function Preview({ deviceId, items, index, onClose, onNavigate, o
   const [loaded, setLoaded] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const [info, setInfo] = useState(null);
+  const [copyState, setCopyState] = useState("idle"); // idle | copied | failed
 
   useEffect(() => {
     if (!showInfo || !item) return;
@@ -22,7 +23,23 @@ export default function Preview({ deviceId, items, index, onClose, onNavigate, o
     [index, items.length, onNavigate],
   );
 
-  useEffect(() => setLoaded(false), [item?.id]);
+  useEffect(() => {
+    setLoaded(false);
+    setCopyState("idle");
+  }, [item?.id]);
+
+  const copyPath = async () => {
+    const path = item?.path || item?.name;
+    if (!path) return;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+      await navigator.clipboard.writeText(path);
+      setCopyState("copied");
+    } catch {
+      setCopyState("failed");
+    }
+    setTimeout(() => setCopyState("idle"), 2200);
+  };
 
   useEffect(() => {
     const onKey = (e) => {
@@ -84,6 +101,25 @@ export default function Preview({ deviceId, items, index, onClose, onNavigate, o
         >
           <Info size={17} />
         </button>
+        <button
+          type="button"
+          onClick={copyPath}
+          title={item.path ? `Copy file path: ${item.path}` : "Copy file path"}
+          aria-label="Copy file path"
+          className="flex shrink-0 items-center gap-1.5 rounded-full bg-white/12 px-3.5 py-2 text-[13.5px] font-semibold text-white transition hover:bg-white/22 focus-visible:ring-2 focus-visible:ring-white"
+        >
+          {copyState === "copied" ? <Check size={15} className="text-emerald-400" /> : <Copy size={15} />}
+          <span className="hidden sm:inline">
+            {copyState === "copied" ? "Copied" : "Copy path"}
+          </span>
+        </button>
+        <span aria-live="polite" className="sr-only">
+          {copyState === "copied"
+            ? "File path copied"
+            : copyState === "failed"
+              ? "Could not copy the file path"
+              : ""}
+        </span>
         {onSave && (
           <button
             type="button"
@@ -102,6 +138,16 @@ export default function Preview({ deviceId, items, index, onClose, onNavigate, o
           <X size={18} />
         </button>
       </header>
+
+      {copyState === "failed" && (
+        <p
+          role="alert"
+          className="glass-soft mx-4 mt-3 truncate rounded-[16px] px-4 py-2.5 text-[13px] font-medium text-white"
+          onClick={(e) => e.stopPropagation()}
+        >
+          Couldn’t copy automatically — the file path is: {item.path || item.name}
+        </p>
+      )}
 
       <div className="relative flex min-h-0 flex-1 items-center justify-center px-16 pb-6">
         {!loaded && item.kind !== "video" && (

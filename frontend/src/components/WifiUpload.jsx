@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import {
+  AlertTriangle,
   CheckCircle2,
   Copy,
   FolderOpen,
@@ -10,7 +11,90 @@ import {
   Square,
   Wifi,
 } from "lucide-react";
-import { api, formatBytes } from "../lib.js";
+import {
+  DEFAULT_TEMPLATE,
+  api,
+  formatBytes,
+  loadTemplate,
+  useTransferRate,
+} from "../lib.js";
+import { Collapsible, TemplateField } from "./Advanced.jsx";
+import SharePanel from "./SharePanel.jsx";
+
+const OPTIONS_KEY = "phonesync-wifi-options";
+const DEFAULT_OPTIONS = {
+  format: "original",
+  size: "original",
+  structure: "flat",
+  naming: "keep",
+};
+const VALID = {
+  format: ["original", "jpg", "both"],
+  size: ["original", "large", "medium"],
+  structure: ["flat", "year_month"],
+  naming: ["keep", "datetime"],
+};
+const LABELS = {
+  format: { original: "Original", jpg: "JPG", both: "Original + JPG" },
+  size: { original: "Original size", large: "Large (2048px)", medium: "Medium (1024px)" },
+  structure: { flat: "One folder", year_month: "Year / Month folders" },
+  naming: { keep: "Keep name", datetime: "Date-time name" },
+};
+
+function sanitizeOptions(raw) {
+  const next = { ...DEFAULT_OPTIONS };
+  if (raw && typeof raw === "object") {
+    for (const key of Object.keys(DEFAULT_OPTIONS)) {
+      if (VALID[key].includes(raw[key])) next[key] = raw[key];
+    }
+  }
+  return next;
+}
+
+function loadOptions() {
+  try {
+    return sanitizeOptions(JSON.parse(localStorage.getItem(OPTIONS_KEY)));
+  } catch {
+    return { ...DEFAULT_OPTIONS };
+  }
+}
+
+function Segmented({ label, value, onChange, options, disabled = false, hint }) {
+  return (
+    <div className={disabled ? "opacity-50" : ""}>
+      <p className="mb-1.5 text-[13px] font-semibold text-neutral-700 dark:text-neutral-200">
+        {label}
+      </p>
+      <div
+        className="flex rounded-full bg-black/[0.06] p-1 dark:bg-white/[0.09]"
+        role="group"
+        aria-label={label}
+      >
+        {options.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            disabled={disabled}
+            onClick={() => onChange(option.value)}
+            aria-pressed={value === option.value}
+            className={`flex-1 rounded-full px-2 py-1.5 text-[13.5px] font-semibold whitespace-nowrap transition focus-visible:ring-2 focus-visible:ring-[#0a84ff] disabled:cursor-not-allowed ${
+              value === option.value
+                ? "bg-white text-neutral-900 shadow dark:bg-neutral-700 dark:text-white"
+                : "text-neutral-500 hover:text-neutral-800 dark:hover:text-white"
+            }`}
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+      {hint && (
+        <p className="mt-1.5 text-[12.5px] leading-snug text-neutral-500 dark:text-neutral-400">
+          {hint}
+        </p>
+      )}
+    </div>
+  );
+}
 
 function useCountdown(expiresAt) {
   const [left, setLeft] = useState(null);
@@ -29,6 +113,9 @@ function useCountdown(expiresAt) {
 
 export default function WifiUpload() {
   const [destination, setDestination] = useState("");
+  const [recentDestinations, setRecentDestinations] = useState([]);
+  const [options, setOptions] = useState(loadOptions);
+  const [template, setTemplate] = useState(loadTemplate);
   const [session, setSession] = useState(null);
   const [qr, setQr] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -37,9 +124,31 @@ export default function WifiUpload() {
   const countdown = useCountdown(session?.expires_at);
   const pollRef = useRef(null);
 
+  const setOption = (key, value) => {
+    setOptions((prev) => {
+      const next = { ...prev, [key]: value };
+      try {
+        localStorage.setItem(OPTIONS_KEY, JSON.stringify(next));
+      } catch {
+        /* persistence is best-effort */
+      }
+      return next;
+    });
+  };
+
   useEffect(() => {
     api("/api/settings")
-      .then((s) => setDestination(s.destination))
+      .then((s) => {
+        if (s.destination) setDestination(s.destination);
+        const recents = Array.isArray(s.recent_destinations)
+          ? s.recent_destinations
+              .map((entry) =>
+                typeof entry === "string" ? entry : entry?.path || entry?.destination,
+              )
+              .filter(Boolean)
+          : [];
+        setRecentDestinations([...new Set(recents)]);
+      })
       .catch(() => {});
     api("/api/upload-session")
       .then((s) => {
@@ -47,6 +156,19 @@ export default function WifiUpload() {
       })
       .catch(() => {});
   }, []);
+
+  // If a session is already running (e.g. page reloaded), reflect the
+  // options it was started with in the (disabled) controls.
+  useEffect(() => {
+    const sessionOptions = session?.options;
+    if (!session?.active || !sessionOptions) return;
+    setOptions((prev) => {
+      const next = sanitizeOptions({ ...prev, ...sessionOptions });
+      return JSON.stringify(next) === JSON.stringify(prev) ? prev : next;
+    });
+    const sessionTemplate = sessionOptions.template || sessionOptions.filename_template;
+    if (sessionTemplate) setTemplate(sessionTemplate);
+  }, [session?.active, session?.options]);
 
   useEffect(() => {
     if (!session?.url) {
@@ -84,9 +206,33 @@ export default function WifiUpload() {
       const s = await api("/api/upload-session", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ destination: destination.trim() || null }),
+        body: JSON.stringify({
+          destination: destination.trim() || null,
+          format: options.format,
+          // Size only applies to JPG copies; never resize originals.
+          size: options.format === "original" ? "original" : options.size,
+          structure: options.structure,
+          naming: options.naming,
+          template: template.trim() || DEFAULT_TEMPLATE,
+          filename_template: template.trim() || DEFAULT_TEMPLATE,
+          options: {
+            format: options.format,
+            size: options.format === "original" ? "original" : options.size,
+            structure: options.structure,
+            naming: options.naming,
+            template: template.trim() || DEFAULT_TEMPLATE,
+            filename_template: template.trim() || DEFAULT_TEMPLATE,
+          },
+        }),
       });
       setSession(s);
+      if (s.destination) {
+        setDestination(s.destination);
+        setRecentDestinations((prev) => [
+          s.destination,
+          ...prev.filter((path) => path !== s.destination),
+        ]);
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -117,6 +263,24 @@ export default function WifiUpload() {
     }
   };
 
+  const openFolder = async () => {
+    const path = session?.destination || destination.trim();
+    if (!path) {
+      setError("Choose a destination folder first, then Open folder will show it.");
+      return;
+    }
+    setError(null);
+    try {
+      await api("/api/open-folder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path }),
+      });
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
   const copyUrl = async () => {
     if (!session?.url) return;
     await navigator.clipboard.writeText(session.url).catch(() => {});
@@ -125,6 +289,30 @@ export default function WifiUpload() {
   };
 
   const received = session?.received || [];
+  const activeOptions = sanitizeOptions({
+    ...options,
+    ...(session?.options || {}),
+    // Tolerate flat fields if the backend ever returns them that way.
+    ...(session?.format ? { format: session.format } : {}),
+    ...(session?.size ? { size: session.size } : {}),
+    ...(session?.structure ? { structure: session.structure } : {}),
+    ...(session?.naming ? { naming: session.naming } : {}),
+  });
+  const summaryParts = [
+    LABELS.format[activeOptions.format],
+    activeOptions.format !== "original" && LABELS.size[activeOptions.size],
+    LABELS.structure[activeOptions.structure],
+    LABELS.naming[activeOptions.naming],
+    template.trim() && template.trim() !== DEFAULT_TEMPLATE
+      ? `names: ${template.trim()}`
+      : null,
+  ].filter(Boolean);
+
+  const { rateLabel: receivedRate } = useTransferRate(
+    session?.received_bytes || 0,
+    0,
+    Boolean(session?.active),
+  );
 
   return (
     <div className="nice-scroll min-h-0 flex-1 overflow-y-auto p-6">
@@ -161,7 +349,140 @@ export default function WifiUpload() {
             >
               <FolderOpen size={16} /> Browse
             </button>
+            <button
+              type="button"
+              onClick={openFolder}
+              className="glass-chip flex items-center gap-1.5 rounded-[14px] px-4 text-[13.5px] font-semibold text-[#0a84ff]"
+            >
+              <FolderOpen size={16} /> Open folder
+            </button>
           </div>
+
+          {recentDestinations.length > 0 && (
+            <div className="mt-2.5 flex items-center gap-2">
+              <label htmlFor="wifi-recent-destinations" className="shrink-0 text-[12.5px] font-medium text-neutral-500 dark:text-neutral-400">
+                Recent folders
+              </label>
+              <select
+                id="wifi-recent-destinations"
+                value={recentDestinations.includes(destination) ? destination : ""}
+                onChange={(e) => e.target.value && setDestination(e.target.value)}
+                disabled={session?.active}
+                className="min-w-0 flex-1 truncate rounded-full bg-black/[0.05] px-3 py-1.5 text-[13px] font-medium outline-none focus:ring-2 focus:ring-[#0a84ff] disabled:opacity-50 dark:bg-white/[0.09] dark:[&>option]:text-black"
+              >
+                <option value="">Choose a recent folder…</option>
+                {recentDestinations.map((path) => (
+                  <option key={path} value={path}>
+                    {path}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="mt-6 space-y-4">
+            <Segmented
+              label="Format"
+              value={options.format}
+              onChange={(v) => setOption("format", v)}
+              disabled={session?.active}
+              options={[
+                { value: "original", label: "Original" },
+                { value: "jpg", label: "JPG" },
+                { value: "both", label: "Both" },
+              ]}
+              hint={
+                options.format === "original"
+                  ? "Files arrive exactly as they are on the iPhone (HEIC stays HEIC)."
+                  : options.format === "jpg"
+                    ? "HEIC converts to JPG that opens everywhere. Videos stay original."
+                    : "Saves the original and a JPG copy side by side."
+              }
+            />
+            <Segmented
+              label="Size"
+              value={options.size}
+              onChange={(v) => setOption("size", v)}
+              disabled={session?.active || options.format === "original"}
+              options={[
+                { value: "original", label: "Original" },
+                { value: "large", label: "Large 2048" },
+                { value: "medium", label: "Medium 1024" },
+              ]}
+              hint={
+                options.format === "original"
+                  ? "Size applies to JPG copies — switch Format to JPG or Both to resize."
+                  : "Longest side of the JPG copy, in pixels. Smaller = faster to share."
+              }
+            />
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Segmented
+                label="Structure"
+                value={options.structure}
+                onChange={(v) => setOption("structure", v)}
+                disabled={session?.active}
+                options={[
+                  { value: "flat", label: "Flat" },
+                  { value: "year_month", label: "Year-Month" },
+                ]}
+              />
+              <Segmented
+                label="Naming"
+                value={options.naming}
+                onChange={(v) => setOption("naming", v)}
+                disabled={session?.active}
+                options={[
+                  { value: "keep", label: "Keep name" },
+                  { value: "datetime", label: "Date-time" },
+                ]}
+              />
+            </div>
+          </div>
+
+          <div className="mt-4">
+            <Collapsible
+              title="Advanced"
+              hint={
+                template.trim() && template.trim() !== DEFAULT_TEMPLATE
+                  ? `Filenames: ${template.trim()}`
+                  : "Filename template"
+              }
+              defaultOpen={Boolean(template.trim() && template.trim() !== DEFAULT_TEMPLATE)}
+            >
+              <TemplateField
+                value={template}
+                onChange={setTemplate}
+                disabled={session?.active}
+                id="wifi-filename-template"
+              />
+              {session?.active && (
+                <p className="mt-2 text-[12.5px] text-neutral-500 dark:text-neutral-400">
+                  Locked for this session — stop it to change the template.
+                </p>
+              )}
+            </Collapsible>
+          </div>
+
+          {session?.active && (
+            <p className="mt-5 rounded-[14px] bg-[#0a84ff]/10 px-4 py-3 text-[13.5px] font-medium text-neutral-700 dark:text-neutral-200" aria-live="polite">
+              This session saves as: <strong>{summaryParts.join(" · ")}</strong>
+              {(session.destination || destination) && (
+                <>
+                  <br />
+                  <span className="text-neutral-500 dark:text-neutral-400">
+                    into {session.destination || destination}
+                  </span>
+                </>
+              )}
+            </p>
+          )}
+
+          {session?.warning && (
+            <p role="alert" className="mt-4 flex items-start gap-2 rounded-[14px] bg-amber-500/12 px-4 py-3 text-[13.5px] font-medium text-amber-700 dark:text-amber-300">
+              <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+              {session.warning}
+            </p>
+          )}
 
           {error && (
             <p role="alert" className="mt-4 rounded-[14px] bg-red-500/12 px-4 py-3 text-[13.5px] font-medium text-red-600 dark:text-red-400">
@@ -254,24 +575,15 @@ export default function WifiUpload() {
 
           {received.length > 0 && (
             <div className="mt-6 w-full text-left">
-              <div className="mb-2 flex items-center justify-between gap-3">
-                <p className="flex items-center gap-2 text-[14px] font-semibold">
-                  <CheckCircle2 size={16} className="text-emerald-500" />
-                  Received {received.length} · {formatBytes(session.received_bytes || 0)}
-                </p>
-                <button
-                  type="button"
-                  onClick={() =>
-                    api("/api/open-folder", {
-                      method: "POST",
-                      body: JSON.stringify({ path: session.destination || destination }),
-                    }).catch(() => {})
-                  }
-                  className="glass-chip flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-semibold text-[#0a84ff] transition hover:scale-[1.03] active:scale-[0.98]"
-                >
-                  <FolderOpen size={14} /> Open folder
-                </button>
-              </div>
+              <p className="mb-2 flex items-center gap-2 text-[14px] font-semibold">
+                <CheckCircle2 size={16} className="text-emerald-500" />
+                Received {received.length} · {formatBytes(session.received_bytes || 0)}
+                {session.active && receivedRate && (
+                  <span className="font-medium text-[#0a84ff] tabular-nums">
+                    · {receivedRate}
+                  </span>
+                )}
+              </p>
               <p className="mb-2 truncate text-[12.5px] text-neutral-500">
                 Saved to {session.destination || destination}
               </p>
@@ -292,6 +604,11 @@ export default function WifiUpload() {
           )}
         </section>
       </div>
+      {session?.active && (
+        <div className="mx-auto max-w-5xl">
+          <SharePanel />
+        </div>
+      )}
     </div>
   );
 }

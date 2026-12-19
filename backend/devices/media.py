@@ -18,6 +18,9 @@ class RawMediaFile:
     path: str
     size_bytes: int
     modified_at: datetime | None
+    # Pixel dimensions when the provider knows them (AFC listing does not).
+    width: int | None = None
+    height: int | None = None
 
     @property
     def name(self) -> str:
@@ -91,6 +94,8 @@ def group_media_files(device_id: str, files: list[RawMediaFile]) -> list[MediaIt
                     modified_at=still.modified_at,
                     companion_path=companion.path if is_live else None,
                     companion_size_bytes=companion.size_bytes if is_live else None,
+                    width=still.width,
+                    height=still.height,
                 )
             )
 
@@ -106,6 +111,8 @@ def group_media_files(device_id: str, files: list[RawMediaFile]) -> list[MediaIt
                     extension=video.extension.removeprefix("."),
                     size_bytes=video.size_bytes,
                     modified_at=video.modified_at,
+                    width=video.width,
+                    height=video.height,
                 )
             )
 

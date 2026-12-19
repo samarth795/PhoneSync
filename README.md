@@ -1,7 +1,7 @@
 # PhoneSync
 
 
-**Built by Samarth Kapadia** · [GitHub](https://github.com/samarth795) · [LinkedIn](https://www.linkedin.com/in/samarth-kapadia-811807327/)
+**Developed by Samarth Kapadia** · [GitHub](https://github.com/samarth795) · [LinkedIn](https://www.linkedin.com/in/samarth-kapadia-811807327/)
 Local-first desktop app for browsing an iPhone's photos on your computer and
 saving selected photos/videos to a folder — over USB, or cable-free over
 Wi-Fi with a QR code. **Photos never leave your devices**: no account, no

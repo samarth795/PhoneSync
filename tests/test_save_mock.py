@@ -20,6 +20,7 @@ client.__enter__()
 @pytest.fixture(autouse=True)
 def isolated_settings(tmp_path: Path):
     app_module.settings_store.path = tmp_path / "settings.json"
+    app_module.import_index.path = tmp_path / "import_index.db"
     yield
 
 

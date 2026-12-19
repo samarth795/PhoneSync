@@ -86,6 +86,9 @@ class MockIOSProvider:
                         path=f"{folder}/{stem}{extension}",
                         size_bytes=2_400_000 + index * 5_300,
                         modified_at=modified,
+                        # Mock PNGs are screenshots (known iPhone size).
+                        width=1290 if extension == ".PNG" else None,
+                        height=2796 if extension == ".PNG" else None,
                     )
                 )
         return group_media_files(device_id, files)
