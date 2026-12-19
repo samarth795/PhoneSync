@@ -254,9 +254,26 @@ export default function WifiUpload() {
 
           {received.length > 0 && (
             <div className="mt-6 w-full text-left">
-              <p className="mb-2 flex items-center gap-2 text-[14px] font-semibold">
-                <CheckCircle2 size={16} className="text-emerald-500" />
-                Received {received.length} · {formatBytes(session.received_bytes || 0)}
+              <div className="mb-2 flex items-center justify-between gap-3">
+                <p className="flex items-center gap-2 text-[14px] font-semibold">
+                  <CheckCircle2 size={16} className="text-emerald-500" />
+                  Received {received.length} · {formatBytes(session.received_bytes || 0)}
+                </p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    api("/api/open-folder", {
+                      method: "POST",
+                      body: JSON.stringify({ path: session.destination || destination }),
+                    }).catch(() => {})
+                  }
+                  className="glass-chip flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-semibold text-[#0a84ff] transition hover:scale-[1.03] active:scale-[0.98]"
+                >
+                  <FolderOpen size={14} /> Open folder
+                </button>
+              </div>
+              <p className="mb-2 truncate text-[12.5px] text-neutral-500">
+                Saved to {session.destination || destination}
               </p>
               <ul className="nice-scroll max-h-44 space-y-1 overflow-y-auto pr-1">
                 {[...received].reverse().map((file, i) => (
