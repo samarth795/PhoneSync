@@ -15,7 +15,7 @@ Wi-Fi upload works without it.
 Use: your browser opens PhoneSync automatically. Plug in your iPhone,
 unlock it, tap Trust — or open Wi-Fi Upload and scan the QR code with your
 iPhone camera (same Wi-Fi). If Windows Firewall asks, allow on Private
-networks. To stop PhoneSync, close its window/taskbar icon.
+networks. Use Turn off PhoneSync or close all desktop tabs for two minutes.
 
 Your photos never leave your devices. No account, no cloud upload.
 Settings: %APPDATA%\PhoneSync · Website: https://getphonesync.pages.dev

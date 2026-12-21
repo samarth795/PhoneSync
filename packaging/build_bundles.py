@@ -210,8 +210,8 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
   <key>CFBundleName</key><string>PhoneSync</string>
   <key>CFBundleDisplayName</key><string>PhoneSync</string>
   <key>CFBundleIdentifier</key><string>dev.samarth.phonesync</string>
-  <key>CFBundleVersion</key><string>1.0.1</string>
-  <key>CFBundleShortVersionString</key><string>1.0.1</string>
+  <key>CFBundleVersion</key><string>1.1.0</string>
+  <key>CFBundleShortVersionString</key><string>1.1.0</string>
   <key>CFBundleExecutable</key><string>PhoneSync</string>
   <key>CFBundleIconFile</key><string>icon</string>
   <key>CFBundlePackageType</key><string>APPL</string>

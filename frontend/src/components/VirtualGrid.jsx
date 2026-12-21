@@ -1,31 +1,55 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useThumbnail } from "../thumbnails";
+import {
+  memo,
+  useCallback,
+  useLayoutEffect,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Check, ImageOff, Play, Sparkles } from "lucide-react";
 import { thumbUrl } from "../lib.js";
 
 const HEADER_HEIGHT = 52;
 const GAP = 10;
-const OVERSCAN_PX = 900;
+const OVERSCAN_PX = 420;
 
-function Tile({ deviceId, item, size, selectionMode, selected, onTileClick, onTileMouseDown, onTileMouseEnter }) {
+const Tile = memo(function Tile({
+  deviceId,
+  item,
+  size,
+  selectionMode,
+  selected,
+  onTileClick,
+  onTileMouseDown,
+  onTileMouseEnter,
+}) {
+  const [ref, src] = useThumbnail(thumbUrl(deviceId, item.id));
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   return (
     <button
       type="button"
+      ref={ref}
       data-item-id={item.id}
       onClick={(e) => onTileClick(item, e)}
       onMouseDown={(e) => onTileMouseDown(item, e)}
       onMouseEnter={() => onTileMouseEnter(item)}
-      aria-label={selectionMode ? `${selected ? "Deselect" : "Select"} ${item.name}` : `Open ${item.name}`}
+      aria-label={
+        selectionMode
+          ? `${selected ? "Deselect" : "Select"} ${item.name}`
+          : `Open ${item.name}`
+      }
       aria-pressed={selectionMode ? selected : undefined}
       className={`group relative block overflow-hidden rounded-[14px] bg-neutral-200/70 text-left shadow-[0_1px_3px_rgba(0,0,0,0.12)] outline-none transition-transform duration-200 ease-out focus-visible:ring-2 focus-visible:ring-[#0a84ff] focus-visible:ring-offset-2 dark:bg-neutral-800 ${
         selectionMode ? "cursor-pointer" : "hover:z-10 hover:scale-[1.025]"
       } ${selected ? "ring-[3px] ring-[#0a84ff] ring-inset" : ""}`}
       style={{ width: size, height: size }}
     >
-      {!failed ? (
+      {!failed && src !== false ? (
         <img
-          src={thumbUrl(deviceId, item.id, 400)}
+          src={src || undefined}
           alt=""
           loading="lazy"
           decoding="async"
@@ -39,17 +63,21 @@ function Tile({ deviceId, item, size, selectionMode, selected, onTileClick, onTi
       ) : (
         <span className="flex h-full w-full flex-col items-center justify-center gap-1 text-neutral-400">
           <ImageOff size={22} strokeWidth={1.5} />
-          <span className="px-2 text-center text-[10px] font-medium">{item.name}</span>
+          <span className="px-2 text-center text-[10px] font-medium">
+            {item.name}
+          </span>
         </span>
       )}
-      {!loaded && !failed && <span className="skeleton absolute inset-0" aria-hidden />}
+      {!loaded && !failed && src !== false && (
+        <span className="skeleton absolute inset-0" aria-hidden />
+      )}
       {item.kind === "video" && (
-        <span className="absolute right-2 bottom-2 flex items-center gap-1 rounded-full bg-black/55 px-2 py-0.5 text-[11px] font-semibold text-white backdrop-blur-md">
+        <span className="absolute right-2 bottom-2 flex items-center gap-1 rounded-full bg-black/55 px-2 py-0.5 text-[11px] font-semibold text-white ">
           <Play size={11} fill="currentColor" /> Video
         </span>
       )}
       {item.kind === "live_photo" && (
-        <span className="absolute top-2 left-2 flex items-center gap-1 rounded-full bg-black/45 px-2 py-0.5 text-[11px] font-semibold text-white backdrop-blur-md">
+        <span className="absolute top-2 left-2 flex items-center gap-1 rounded-full bg-black/45 px-2 py-0.5 text-[11px] font-semibold text-white ">
           <Sparkles size={11} /> Live
         </span>
       )}
@@ -70,7 +98,7 @@ function Tile({ deviceId, item, size, selectionMode, selected, onTileClick, onTi
       )}
     </button>
   );
-}
+});
 
 /**
  * Virtualized date-grouped grid. Only rows near the viewport are mounted,
@@ -104,6 +132,17 @@ export default function VirtualGrid({
     return () => window.removeEventListener("mouseup", stop);
   }, []);
 
+  const handlers = useRef({});
+  const click = useCallback((...args) => handlers.current.click(...args), []);
+  const down = useCallback((...args) => handlers.current.down(...args), []);
+  const enter = useCallback((...args) => handlers.current.enter(...args), []);
+  useLayoutEffect(() => {
+    handlers.current = {
+      click: handleTileClick,
+      down: handleTileMouseDown,
+      enter: handleTileMouseEnter,
+    };
+  });
   const handleTileClick = (item, event) => {
     if (Date.now() - suppressClickRef.current < 250) return;
     if (selectionMode) onToggleSelect?.(item, event);
@@ -112,7 +151,11 @@ export default function VirtualGrid({
 
   const handleTileMouseDown = (item, event) => {
     if (!selectionMode || event.button !== 0 || event.shiftKey) return;
-    dragRef.current = { select: !selectedIds?.has(item.id), moved: false, startId: item.id };
+    dragRef.current = {
+      select: !selectedIds?.has(item.id),
+      moved: false,
+      startId: item.id,
+    };
   };
 
   const handleTileMouseEnter = (item) => {
@@ -151,7 +194,14 @@ export default function VirtualGrid({
     const out = [];
     let y = 0;
     for (const group of groups) {
-      out.push({ type: "header", label: group.label, count: group.items.length, items: group.items, y, height: HEADER_HEIGHT });
+      out.push({
+        type: "header",
+        label: group.label,
+        count: group.items.length,
+        items: group.items,
+        y,
+        height: HEADER_HEIGHT,
+      });
       y += HEADER_HEIGHT;
       for (let i = 0; i < group.items.length; i += columns) {
         out.push({
@@ -167,9 +217,22 @@ export default function VirtualGrid({
     return { rows: out, totalHeight: y + 24 };
   }, [groups, columns, actualTile]);
 
-  const visible = rows.rows.filter(
-    (row) => row.y + row.height > scrollTop - OVERSCAN_PX && row.y < scrollTop + viewportH + OVERSCAN_PX,
-  );
+  let lo = 0,
+    hi = rows.rows.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1,
+      row = rows.rows[mid];
+    if (row.y + row.height <= scrollTop - OVERSCAN_PX) lo = mid + 1;
+    else hi = mid;
+  }
+  const visible = [];
+  for (
+    let i = lo;
+    i < rows.rows.length &&
+    rows.rows[i].y < scrollTop + viewportH + OVERSCAN_PX;
+    i++
+  )
+    visible.push(rows.rows[i]);
 
   return (
     <div
@@ -177,7 +240,13 @@ export default function VirtualGrid({
       onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
       className={`nice-scroll min-h-0 flex-1 overflow-y-auto ${selectionMode ? "select-none" : ""}`}
     >
-      <div className="relative mx-auto px-6" style={{ height: rows.totalHeight, maxWidth: width + 48 }}>
+      <div
+        className="relative mx-auto px-6"
+        style={{
+          height: rows.totalHeight + (selectionMode ? 180 : 0),
+          maxWidth: width + 48,
+        }}
+      >
         {visible.map((row, index) =>
           row.type === "header" ? (
             <div
@@ -189,7 +258,8 @@ export default function VirtualGrid({
                 {row.label}
               </h2>
               <span className="text-[13px] font-medium text-neutral-500 dark:text-neutral-400">
-                {row.count.toLocaleString()} {row.count === 1 ? "item" : "items"}
+                {row.count.toLocaleString()}{" "}
+                {row.count === 1 ? "item" : "items"}
               </span>
               {selectionMode && (
                 <button
@@ -197,13 +267,16 @@ export default function VirtualGrid({
                   onClick={() => onSelectGroup?.(row.items)}
                   className="ml-auto rounded-full bg-[#0a84ff]/10 px-3 py-1 text-[12.5px] font-semibold text-[#0a84ff] transition hover:bg-[#0a84ff]/18 focus-visible:ring-2 focus-visible:ring-[#0a84ff]"
                 >
-                  {row.items.every((item) => selectedIds?.has(item.id)) ? "Deselect" : "Select"} {row.label}
+                  {row.items.every((item) => selectedIds?.has(item.id))
+                    ? "Deselect"
+                    : "Select"}{" "}
+                  {row.label}
                 </button>
               )}
             </div>
           ) : (
             <div
-              key={`r-${row.y}-${index}`}
+              key={`r-${row.y}`}
               className="absolute right-6 left-6 flex"
               style={{ top: row.y, gap: GAP }}
             >
@@ -215,9 +288,9 @@ export default function VirtualGrid({
                   size={actualTile}
                   selectionMode={selectionMode}
                   selected={Boolean(selectedIds?.has(item.id))}
-                  onTileClick={handleTileClick}
-                  onTileMouseDown={handleTileMouseDown}
-                  onTileMouseEnter={handleTileMouseEnter}
+                  onTileClick={click}
+                  onTileMouseDown={down}
+                  onTileMouseEnter={enter}
                 />
               ))}
             </div>

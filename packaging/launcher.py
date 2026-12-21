@@ -1,7 +1,6 @@
 """Desktop launcher: start the PhoneSync server and open the browser.
 
-Used by the packaged Windows/macOS app. Picks the next free port if 8765
-is busy, opens http://127.0.0.1:<port> once the server answers /api/health,
+Used by the packaged Windows/macOS app. Reuses an existing PhoneSync instance or starts one, opens http://127.0.0.1:<port> once the server answers /api/health,
 and keeps running until closed.
 
 IMPORTANT (Windows): the app runs under pythonw.exe, which has NO console —
@@ -18,7 +17,7 @@ nothing happening.
 from __future__ import annotations
 
 import os
-import socket
+import json
 import sys
 import threading
 import time
@@ -71,24 +70,13 @@ def show_error(message: str) -> None:
 
             subprocess.run(
                 ["osascript", "-e",
-                 f'display dialog {full!r} with title "PhoneSync" buttons {{"OK"}}'],
+                 f'display dialog {json.dumps(full)} with title "PhoneSync" buttons {{"OK"}}'],
                 timeout=30,
             )
             return
     except Exception:
         pass
     print(full, file=sys.stderr)
-
-
-def find_free_port(start: int) -> int:
-    for port in range(start, start + 50):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            try:
-                sock.bind(("0.0.0.0", port))
-                return port
-            except OSError:
-                continue
-    return start
 
 
 def open_browser_when_ready(port: int, timeout: float = 45.0) -> None:
@@ -112,22 +100,19 @@ def main() -> None:
     setup_logging()
     print(f"PhoneSync launcher starting (python {sys.version.split()[0]}, {sys.platform})")
     try:
-        import uvicorn
+        from backend.idle_shutdown import serve
 
-        from backend.app import app, settings, upload_manager
+        from backend.app import app, settings, save_manager
     except BaseException:
         traceback.print_exc()
         show_error("PhoneSync could not start.")
         raise SystemExit(1)
 
-    port = find_free_port(settings.port)
-    upload_manager.port = port
-    print(f"PhoneSync is running at http://127.0.0.1:{port}")
-    threading.Thread(
-        target=open_browser_when_ready, args=(port,), daemon=True
-    ).start()
+    def ready(port):
+        threading.Thread(target=open_browser_when_ready, args=(port,), daemon=True).start()
+
     try:
-        uvicorn.run(app, host=settings.host, port=port)
+        serve(app, settings, save_manager.running, ready)
     except BaseException:
         traceback.print_exc()
         show_error("PhoneSync's local server stopped unexpectedly.")

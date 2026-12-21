@@ -144,6 +144,7 @@ class SaveJobProgress(BaseModel):
     done: int = 0
     saved: int = 0
     skipped: int = 0
+    failed_ids: list[str] = Field(default_factory=list)
     failed: int = 0
     deleted: int = 0
     bytes_done: int = 0
@@ -190,6 +191,7 @@ class PhotoInfo(BaseModel):
     lens: str | None = None
     focal_length: str | None = None
     aperture: str | None = None
+    shutter: str | None = None
     iso: int | None = None
     date_taken: str | None = None
     has_location: bool = False
@@ -246,6 +248,7 @@ class ReceivedFileInfo(BaseModel):
 
 
 class UploadSessionStatus(BaseModel):
+    phone_active: bool = False
     active: bool
     token: str | None = None
     short_code: str | None = None

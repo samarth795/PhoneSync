@@ -1,9 +1,39 @@
-import { useCallback, useEffect, useState } from "react";
-import { Check, ChevronLeft, ChevronRight, Copy, Download, Info, Loader2, MapPin, Sparkles, X } from "lucide-react";
+import { Collections } from "./Library";
+import { useRef, useCallback, useEffect, useState } from "react";
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Download,
+  Info,
+  Loader2,
+  MapPin,
+  Sparkles,
+  X,
+} from "lucide-react";
 import { api, formatBytes, formatDate, previewUrl } from "../lib.js";
 
-export default function Preview({ deviceId, items, index, onClose, onNavigate, onSave }) {
+export default function Preview({
+  deviceId,
+  items,
+  index,
+  onClose,
+  onNavigate,
+  onSave,
+  books,
+  change,
+  imported,
+  remember,
+}) {
   const item = items[index];
+  const [motion, play] = useState(false);
+  const [slides, start] = useState(false);
+  const [zoom, scale] = useState(1);
+  const [position, move] = useState([0, 0]);
+  const [organize, showBooks] = useState(false);
+  const [active, setActive] = useState("Favourites");
+  const drag = useRef(null);
   const [loaded, setLoaded] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const [info, setInfo] = useState(null);
@@ -12,12 +42,24 @@ export default function Preview({ deviceId, items, index, onClose, onNavigate, o
   useEffect(() => {
     if (!showInfo || !item) return;
     setInfo(null);
-    api(`/api/devices/${encodeURIComponent(deviceId)}/photos/${item.id}/info`)
-      .then(setInfo)
-      .catch(() => setInfo({}));
+    const c = new AbortController();
+    api(`/api/devices/${encodeURIComponent(deviceId)}/photos/${item.id}/info`, {
+      signal: c.signal,
+    })
+      .then((data) => {
+        setInfo(data);
+        remember(item.id, data);
+      })
+      .catch(() => {
+        if (!c.signal.aborted) setInfo({});
+      });
+    return () => c.abort();
   }, [showInfo, deviceId, item?.id]);
 
-  const prev = useCallback(() => onNavigate(Math.max(index - 1, 0)), [index, onNavigate]);
+  const prev = useCallback(
+    () => onNavigate(Math.max(index - 1, 0)),
+    [index, onNavigate],
+  );
   const next = useCallback(
     () => onNavigate(Math.min(index + 1, items.length - 1)),
     [index, items.length, onNavigate],
@@ -25,14 +67,26 @@ export default function Preview({ deviceId, items, index, onClose, onNavigate, o
 
   useEffect(() => {
     setLoaded(false);
+    scale(1);
+    move([0, 0]);
+    play(false);
     setCopyState("idle");
   }, [item?.id]);
 
-  const copyPath = async () => {
-    const path = item?.path || item?.name;
+  useEffect(() => {
+    if (!slides) return;
+    const timer = setTimeout(
+      () => onNavigate((index + 1) % items.length),
+      4500,
+    );
+    return () => clearTimeout(timer);
+  }, [slides, index, items.length, onNavigate]);
+  const copyPath = async (e) => {
+    const path = e.shiftKey ? item.path : item.name;
     if (!path) return;
     try {
-      if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+      if (!navigator.clipboard?.writeText)
+        throw new Error("Clipboard unavailable");
       await navigator.clipboard.writeText(path);
       setCopyState("copied");
     } catch {
@@ -43,6 +97,8 @@ export default function Preview({ deviceId, items, index, onClose, onNavigate, o
 
   useEffect(() => {
     const onKey = (e) => {
+      if (/INPUT|SELECT|VIDEO/.test(e.target.tagName)) return;
+      if (e.key.toLowerCase() === "p") start((s) => !s);
       if (e.key === "Escape") onClose();
       if (e.key === "ArrowLeft") prev();
       if (e.key === "ArrowRight") next();
@@ -86,7 +142,8 @@ export default function Preview({ deviceId, items, index, onClose, onNavigate, o
             )}
           </p>
           <p className="truncate text-[13px] text-white/60">
-            {formatDate(item.modified_at)} · {formatBytes(totalSize)} · {item.folder}
+            {formatDate(item.modified_at)} · {formatBytes(totalSize)} ·{" "}
+            {item.folder}
           </p>
         </div>
         <span className="shrink-0 text-[13px] font-medium text-white/60 tabular-nums">
@@ -104,13 +161,21 @@ export default function Preview({ deviceId, items, index, onClose, onNavigate, o
         <button
           type="button"
           onClick={copyPath}
-          title={item.path ? `Copy file path: ${item.path}` : "Copy file path"}
-          aria-label="Copy file path"
+          title={
+            item.path
+              ? `Copy filename · Shift for path: ${item.path}`
+              : "Copy filename · Shift for path"
+          }
+          aria-label="Copy filename · Shift for path"
           className="flex shrink-0 items-center gap-1.5 rounded-full bg-white/12 px-3.5 py-2 text-[13.5px] font-semibold text-white transition hover:bg-white/22 focus-visible:ring-2 focus-visible:ring-white"
         >
-          {copyState === "copied" ? <Check size={15} className="text-emerald-400" /> : <Copy size={15} />}
+          {copyState === "copied" ? (
+            <Check size={15} className="text-emerald-400" />
+          ) : (
+            <Copy size={15} />
+          )}
           <span className="hidden sm:inline">
-            {copyState === "copied" ? "Copied" : "Copy path"}
+            {copyState === "copied" ? "Copied" : "Copy name"}
           </span>
         </button>
         <span aria-live="polite" className="sr-only">
@@ -139,24 +204,66 @@ export default function Preview({ deviceId, items, index, onClose, onNavigate, o
         </button>
       </header>
 
+      <div className="row viewer" onClick={(e) => e.stopPropagation()}>
+        <button aria-pressed={slides} onClick={() => start(!slides)}>
+          {slides ? "Pause" : "Slideshow · P"}
+        </button>
+        {item.companion_path && (
+          <button onClick={() => play(!motion)}>
+            {motion ? "Show still" : "Play Live Photo"}
+          </button>
+        )}
+        {item.kind !== "video" && !motion && (
+          <button
+            onClick={() => {
+              scale(zoom === 4 ? 1 : zoom * 2);
+              move([0, 0]);
+            }}
+          >
+            Zoom · {zoom}×
+          </button>
+        )}
+        <button onClick={() => showBooks(!organize)}>Collections</button>
+        <button
+          aria-pressed={books[0].ids.includes(item.id)}
+          onClick={() => {
+            const ids = new Set(books[0].ids);
+            if (!ids.delete(item.id)) ids.add(item.id);
+            change([{ ...books[0], ids: [...ids] }, ...books.slice(1)]);
+          }}
+        >
+          ★ Favourite
+        </button>
+        {organize && (
+          <Collections
+            {...{ books, change, active, setActive }}
+            selection={[item]}
+          />
+        )}
+      </div>
       {copyState === "failed" && (
         <p
           role="alert"
           className="glass-soft mx-4 mt-3 truncate rounded-[16px] px-4 py-2.5 text-[13px] font-medium text-white"
           onClick={(e) => e.stopPropagation()}
         >
-          Couldn’t copy automatically — the file path is: {item.path || item.name}
+          Couldn’t copy automatically — the file path is:{" "}
+          {item.path || item.name}
         </p>
       )}
 
       <div className="relative flex min-h-0 flex-1 items-center justify-center px-16 pb-6">
-        {!loaded && item.kind !== "video" && (
+        {!loaded && !motion && item.kind !== "video" && (
           <Loader2 className="absolute animate-spin text-white/70" size={34} />
         )}
-        {item.kind === "video" ? (
+        {item.kind === "video" || motion ? (
           <video
             key={item.id}
-            src={previewUrl(deviceId, item.id)}
+            src={
+              motion
+                ? previewUrl(deviceId, item.id).replace(/preview$/, "motion")
+                : previewUrl(deviceId, item.id)
+            }
             controls
             autoPlay
             playsInline
@@ -167,11 +274,37 @@ export default function Preview({ deviceId, items, index, onClose, onNavigate, o
           <img
             key={item.id}
             src={previewUrl(deviceId, item.id)}
+            style={{
+              touchAction: "none",
+              transform: `translate(${position[0]}px,${position[1]}px) scale(${zoom})`,
+              cursor: zoom > 1 ? "grab" : "zoom-in",
+            }}
+            onDoubleClick={() => {
+              scale(zoom === 1 ? 2 : 1);
+              move([0, 0]);
+            }}
+            onPointerDown={(e) => {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              drag.current = [e.clientX, e.clientY, ...position];
+            }}
+            onPointerMove={(e) => {
+              if (drag.current && zoom > 1) {
+                const [x, y, a, b] = drag.current;
+                move([a + e.clientX - x, b + e.clientY - y]);
+              }
+            }}
+            onLostPointerCapture={(e) => {
+              if (drag.current && zoom === 1) {
+                const dx = e.clientX - drag.current[0];
+                if (Math.abs(dx) > 65) dx > 0 ? prev() : next();
+              }
+              drag.current = null;
+            }}
             alt={item.name}
             draggable={false}
             onLoad={() => setLoaded(true)}
             onClick={(e) => e.stopPropagation()}
-            className={`rise-in max-h-full max-w-full rounded-[16px] object-contain shadow-2xl transition-opacity duration-300 ${
+            className={`max-h-full max-w-full rounded-[16px] object-contain shadow-2xl transition-opacity duration-300 ${
               loaded ? "opacity-100" : "opacity-0"
             }`}
           />
@@ -186,14 +319,31 @@ export default function Preview({ deviceId, items, index, onClose, onNavigate, o
             <h3 className="truncate text-[15px] font-bold">{item.name}</h3>
             {!info ? (
               <p className="mt-3 flex items-center gap-2 text-[13.5px] text-white/70">
-                <Loader2 size={15} className="animate-spin" /> Reading photo info…
+                <Loader2 size={15} className="animate-spin" /> Reading photo
+                info…
               </p>
             ) : (
               <dl className="mt-3 space-y-2 text-[13.5px]">
                 {[
                   ["Taken", info.date_taken || formatDate(item.modified_at)],
+                  [
+                    "Import",
+                    imported
+                      ? imported.has(item.id)
+                        ? "Saved"
+                        : "New"
+                      : "Unknown",
+                  ],
+                  item.companion_path && [
+                    "Live motion",
+                    item.companion_path.split("/").pop(),
+                  ],
+                  info.shutter && ["Shutter", info.shutter],
                   ["Size", formatBytes(info.size_bytes ?? totalSize)],
-                  info.width && ["Dimensions", `${info.width} × ${info.height}`],
+                  info.width && [
+                    "Dimensions",
+                    `${info.width} × ${info.height}`,
+                  ],
                   info.camera && ["Camera", info.camera],
                   info.lens && ["Lens", info.lens],
                   info.focal_length && ["Focal length", info.focal_length],
@@ -205,12 +355,15 @@ export default function Preview({ deviceId, items, index, onClose, onNavigate, o
                   .map(([label, value]) => (
                     <div key={label} className="flex justify-between gap-4">
                       <dt className="shrink-0 text-white/55">{label}</dt>
-                      <dd className="truncate text-right font-medium">{value}</dd>
+                      <dd className="truncate text-right font-medium">
+                        {value}
+                      </dd>
                     </div>
                   ))}
                 {info.has_location && (
                   <p className="flex items-center gap-1.5 pt-1 text-[12.5px] text-white/60">
-                    <MapPin size={13} /> Has location data (coordinates stay private)
+                    <MapPin size={13} /> Has location data (coordinates stay
+                    private)
                   </p>
                 )}
               </dl>

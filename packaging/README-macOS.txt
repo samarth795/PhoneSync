@@ -5,9 +5,7 @@ PhoneSync for Mac (Apple Silicon) — Developed by Samarth Kapadia
    (Zip version: unzip and drag PhoneSync.app to Applications.)
 2. First open: right-click PhoneSync -> Open -> Open. macOS warns because
    the app is not notarized; one time only, expected.
-   If macOS says the app is "damaged", open Terminal and run:
-       xattr -cr /Applications/PhoneSync.app
-   then open it again.
+   If macOS reports damage, stop and download a fresh copy from getphonesync.pages.dev.
 3. Your browser opens PhoneSync automatically. Plug in your iPhone, unlock
    it, tap Trust — or open Wi-Fi Upload and scan the QR code with your
    iPhone camera (same Wi-Fi). If macOS asks about local network access /

@@ -208,6 +208,9 @@ class SaveJobManager:
             free_bytes=free_bytes,
         )
         job = _Job(progress=progress, request=request, items=items)
+        for old in list(self._jobs)[:-19]:
+            if self._jobs[old].progress.state != SaveJobState.RUNNING:
+                del self._jobs[old]
         self._jobs[job_id] = job
         # Remember folder + options (never delete_after) for next time.
         self.settings.save(
@@ -224,6 +227,9 @@ class SaveJobManager:
         )
         job.task = asyncio.create_task(self._run(job))
         return progress
+
+    def running(self):
+        return any(job.progress.state == SaveJobState.RUNNING for job in self._jobs.values())
 
     def get(self, job_id: str) -> SaveJobProgress:
         job = self._jobs.get(job_id)
@@ -256,7 +262,10 @@ class SaveJobManager:
                     progress.state = SaveJobState.CANCELLED
                     break
                 progress.current_name = item.name
+                failed = progress.failed
                 await self._save_item(job, item, position)
+                if progress.failed > failed:
+                    progress.failed_ids.append(item.id)
                 progress.done += 1
                 if job.cancel_event.is_set():
                     progress.state = SaveJobState.CANCELLED
@@ -270,11 +279,14 @@ class SaveJobManager:
             progress.state = SaveJobState.FAILED
             progress.errors.append(str(exc))
         finally:
+            if progress.state != SaveJobState.COMPLETED:
+                progress.failed_ids.extend(i.id for i in job.items[progress.done:])
+            job.items.clear()
             progress.current_name = None
             logger.info(
-                "Save %s: saved=%d skipped=%d failed=%d deleted=%d destination=%s",
+                "Save %s: saved=%d skipped=%d failed=%d deleted=%d",
                 progress.state.value, progress.saved, progress.skipped,
-                progress.failed, progress.deleted, progress.destination,
+                progress.failed, progress.deleted,
             )
 
     async def _save_item(self, job: _Job, item: MediaItem, index: int = 1) -> None:
@@ -393,6 +405,8 @@ class SaveJobManager:
         partial = target.with_name(target.name + ".part")
         try:
             if output.convert_to_jpg:
+                if output.source_size > 96 * 1024**2:
+                    raise ValueError("Too large to convert safely. Save as Original.")
                 data = await provider.read_file(progress.device_id, output.source_path)
                 if job.cancel_event.is_set():
                     raise _SaveCancelled

@@ -56,6 +56,7 @@ def build_registry() -> DeviceRegistry:
     return DeviceRegistry(providers)
 
 
+upload_slots = asyncio.Semaphore(2)
 registry = build_registry()
 settings_store = SettingsStore()
 # One dedupe index shared by cable saves and Wi-Fi receives.
@@ -114,6 +115,12 @@ def _is_loopback(host: str | None) -> bool:
 @app.middleware("http")
 async def lan_guard(request: Request, call_next):
     client_host = request.client.host if request.client else None
+    if _is_loopback(client_host) and request.url.path.startswith("/api/") and not request.url.path.startswith("/api/upload/"):
+        origin = request.headers.get("origin")
+        if not _is_loopback(request.url.hostname) and not (settings.mock_mode and request.url.hostname == "testserver"):
+            return Response(status_code=403)
+        if origin and origin != f"{request.url.scheme}://{request.headers.get('host')}" and origin not in {"http://localhost:5173", "http://127.0.0.1:5173"}:
+            return Response(status_code=403)
     if not _is_loopback(client_host):
         path = request.url.path
         if path not in _LAN_ALLOWED_EXACT and not path.startswith(_LAN_ALLOWED_PREFIXES):
@@ -127,6 +134,13 @@ async def lan_guard(request: Request, call_next):
                     }
                 },
             )
+    if request.url.path in {"/api/upload/files", "/api/share/files"} and request.method == "POST":
+        desktop.busy += 1
+        try:
+            async with upload_slots:
+                return await call_next(request)
+        finally:
+            desktop.busy -= 1
     return await call_next(request)
 
 
@@ -322,7 +336,11 @@ async def open_folder(payload: dict) -> dict[str, object]:
         else ["xdg-open", str(folder)]
     )
     try:
-        subprocess.Popen(command)
+        if sys.platform.startswith("win"):
+            import os
+            os.startfile(str(folder.resolve()))
+        else:
+            subprocess.Popen(command)
     except OSError as exc:
         raise DeviceError(
             "open_folder_failed",
@@ -586,14 +604,77 @@ if (FRONTEND_DIST / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
 
 
+from backend.idle_shutdown import desktop, serve
+
+hash_slot = asyncio.Semaphore(1)
+
+
+@app.get("/api/devices/{device_id}/photos/{item_id}/digest")
+async def digest(device_id: str, item_id: str, request: Request):
+    """Hash every component with bounded memory on explicit cleanup scans."""
+    import hashlib
+    item = await registry.get_item(device_id, item_id)
+    provider = registry.provider_for(device_id)
+    sources = [(item.path, item.size_bytes)]
+    if item.companion_path:
+        sources.append((item.companion_path, item.companion_size_bytes))
+    hashes = []
+    async with hash_slot:
+        for path, size in sources:
+            if not size:
+                return Response(status_code=422)
+            sha = hashlib.sha256()
+            received = 0
+            async for chunk in provider.stream_file(device_id, path, 0, size):
+                if await request.is_disconnected():
+                    return Response(status_code=499)
+                sha.update(chunk)
+                received += len(chunk)
+            if received != size:
+                return Response(status_code=409)
+            hashes.append(sha.hexdigest())
+    return {"hashes": hashes}
+
+
+
+@app.get("/api/desktop")
+async def desktop_identity():
+    return "PhoneSync"
+
+
+@app.post("/api/heartbeat")
+async def heartbeat():
+    desktop.beat()
+    return {"running": not desktop.stop}
+
+
+@app.post("/api/shutdown")
+async def shutdown():
+    if save_manager.running() or desktop.busy:
+        raise DeviceError("busy", "A transfer is active.", action="Finish or cancel it first.", status_code=409)
+    desktop.stop = True
+    return {"running": False}
+
+
+@app.get("/api/devices/{device_id}/photos/{item_id}/motion")
+async def motion(device_id: str, item_id: str, request: Request):
+    item = await registry.get_item(device_id, item_id)
+    if not item.companion_path or not item.companion_size_bytes:
+        return Response(status_code=404)
+    return await _video_response(device_id, item.model_copy(update={
+        "name": item.companion_path, "path": item.companion_path,
+        "size_bytes": item.companion_size_bytes
+    }), request)
+
+
 def main() -> None:
-    import uvicorn
+
 
     print(f"PhoneSync: http://127.0.0.1:{settings.port}")
     print("Wi-Fi upload: open the Wi-Fi Upload tab to show the QR code.")
     if settings.mock_mode:
         print("Mock mode is ON (PHONESYNC_MOCK=1) — no real phone will be read.")
-    uvicorn.run(app, host=settings.host, port=settings.port)
+    serve(app, settings, save_manager.running)
 
 
 if __name__ == "__main__":

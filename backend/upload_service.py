@@ -259,6 +259,7 @@ class UploadSession:
     received: list[ReceivedFile] = field(default_factory=list)
     # Accepted uploads so far; filename_template {index} is this + 1.
     received_uploads: int = 0
+    last_seen: float | None = None
 
     @property
     def url(self) -> str:
@@ -344,6 +345,8 @@ class UploadManager:
         # One active session: creating a new one revokes the old token
         # and clears anything shared under it.
         self.share.clear()
+        self._failures.clear()
+        self._lockouts.clear()
         self._session = UploadSession(
             token=secrets.token_urlsafe(16),  # 128-bit
             short_code=f"{secrets.randbelow(1_000_000):06d}",
@@ -356,7 +359,7 @@ class UploadManager:
             warning=warning,
             free_bytes=free_bytes,
         )
-        logger.info("Wi-Fi upload session started; destination=%s", dest)
+        logger.info("Wi-Fi upload session started")
         return self._session
 
     def revoke(self) -> bool:
@@ -407,6 +410,7 @@ class UploadManager:
             }
         return {
             "active": True,
+            "phone_active": session.last_seen is not None and time.monotonic()-session.last_seen < 15,
             "token": session.token,
             "short_code": session.short_code,
             "url": session.url,
@@ -437,7 +441,7 @@ class UploadManager:
     def validate(self, credential: str | None, client_ip: str) -> UploadSession:
         now = time.monotonic()
         locked_until = self._lockouts.get(client_ip, 0)
-        if locked_until > now:
+        if locked_until > now and not (self._session and credential and credential.isascii() and hmac.compare_digest(credential, self._session.token)):
             raise DeviceError(
                 "upload_rate_limited",
                 "Too many wrong codes from this device. Wait a few minutes and try again.",
@@ -447,7 +451,7 @@ class UploadManager:
         self._clear_share_if_expired()
         session = self._session
         ok = False
-        if session is not None and credential:
+        if session is not None and credential and credential.isascii():
             ok = hmac.compare_digest(credential, session.token) or hmac.compare_digest(
                 credential, session.short_code
             )
@@ -466,6 +470,9 @@ class UploadManager:
                 action="Scan the QR code shown on the computer, or check the 6-digit code.",
                 status_code=401,
             )
+        session.last_seen = now
+        self._failures.pop(client_ip, None)
+        self._lockouts.pop(client_ip, None)
         return session
 
     def _record_failure(self, client_ip: str, now: float) -> None:
@@ -577,9 +584,11 @@ class UploadManager:
             converted: bytes | None = None
             if any(output.converted for output in outputs):
                 try:
+                    if size > 96 * 1024**2:
+                        raise ValueError("Use original for large stills")
                     converted = await asyncio.to_thread(
                         _convert_to_jpeg,
-                        part.read_bytes(),
+                        await asyncio.to_thread(part.read_bytes),
                         SIZE_MAX_DIMENSION[options.size],
                     )
                 except Exception:
@@ -656,8 +665,8 @@ class UploadManager:
                     part.unlink(missing_ok=True)
                 session.extend()
                 logger.info(
-                    "Wi-Fi received %d file(s), %d bytes; destination=%s",
-                    len(records), size, destination,
+                    "Wi-Fi received %d file(s), %d bytes",
+                    len(records), size,
                 )
                 return records
         except BaseException:

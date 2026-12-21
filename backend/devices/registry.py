@@ -16,6 +16,7 @@ INDEX_TTL = timedelta(minutes=10)
 class _IndexEntry:
     scanned_at: datetime
     items: list[MediaItem]
+    lookup: dict[str, MediaItem]
 
 
 class DeviceRegistry:
@@ -117,14 +118,15 @@ class DeviceRegistry:
                 self._index.pop(device_id, None)
                 raise
             scanned_at = datetime.now(timezone.utc)
-            self._index[device_id] = _IndexEntry(scanned_at=scanned_at, items=items)
+            self.media.clear_device(device_id)
+            self._index[device_id] = _IndexEntry(scanned_at, items, {i.id: i for i in items})
             return items, scanned_at, False
 
     async def get_item(self, device_id: str, item_id: str) -> MediaItem:
         items, _, _ = await self._media_index(device_id, refresh=False)
-        for item in items:
-            if item.id == item_id:
-                return item
+        item = self._index[device_id].lookup.get(item_id)
+        if item:
+            return item
         raise DeviceError(
             "media_not_found",
             "That photo is no longer in the library listing.",
@@ -134,7 +136,7 @@ class DeviceRegistry:
 
     async def get_items(self, device_id: str, item_ids: list[str]) -> list[MediaItem]:
         items, _, _ = await self._media_index(device_id, refresh=False)
-        by_id = {item.id: item for item in items}
+        by_id = self._index[device_id].lookup
         missing = [item_id for item_id in item_ids if item_id not in by_id]
         if missing:
             raise DeviceError(

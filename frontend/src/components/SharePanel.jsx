@@ -23,6 +23,7 @@ import {
  * Polls while mounted (parent only mounts it during a session).
  */
 export default function SharePanel() {
+  const [history, remember] = useState([]);
   const [files, setFiles] = useState([]);
   const [receivedText, setReceivedText] = useState(null);
   const [draft, setDraft] = useState("");
@@ -40,6 +41,7 @@ export default function SharePanel() {
         api("/api/share/files"),
         api("/api/share/text"),
       ]);
+      remember(textData.history || []);
       setFiles(normalizeShareFiles(filesData));
       setReceivedText(latestTextFrom(normalizeTextEntries(textData), true));
     } catch {
@@ -59,12 +61,11 @@ export default function SharePanel() {
     setBusy(true);
     setError(null);
     const failures = [];
-    // One request per file, sent under both common multipart field names
-    // so either backend shape ("file" or "files") receives it.
+
     for (const file of list) {
       try {
         const form = new FormData();
-        form.append("files", file, file.name);
+
         form.append("file", file, file.name);
         await api("/api/share/files", { method: "POST", body: form });
       } catch (err) {
@@ -79,7 +80,9 @@ export default function SharePanel() {
   const removeFile = async (file) => {
     setFiles((prev) => prev.filter((f) => f.id !== file.id));
     try {
-      await api(`/api/share/files/${encodeURIComponent(file.id)}`, { method: "DELETE" });
+      await api(`/api/share/files/${encodeURIComponent(file.id)}`, {
+        method: "DELETE",
+      });
     } catch (err) {
       setError(err.message);
     }
@@ -118,15 +121,26 @@ export default function SharePanel() {
   };
 
   return (
-    <section className="glass rise-in mt-6 rounded-[28px] p-7" aria-label="Send to phone">
+    <section
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        addFiles(e.dataTransfer.files);
+      }}
+      className="glass rise-in mt-6 rounded-[28px] p-7"
+      aria-label="Send to phone"
+    >
       <div className="flex items-center gap-3">
         <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[14px] bg-[#bf5af2]/15 text-[#bf5af2]">
           <Send size={20} />
         </div>
         <div>
-          <h3 className="text-[18px] font-bold tracking-tight">Send to phone</h3>
+          <h3 className="text-[18px] font-bold tracking-tight">
+            Send to phone
+          </h3>
           <p className="text-[13px] text-neutral-500 dark:text-neutral-400">
-            Files and text appear on the phone's upload page during this session.
+            Drop files here. Shared files and the last ten messages expire with
+            this session.
           </p>
         </div>
       </div>
@@ -183,7 +197,9 @@ export default function SharePanel() {
                   key={file.id}
                   className="flex items-center gap-2 rounded-[12px] bg-black/[0.04] px-3 py-2 text-[13px] dark:bg-white/[0.06]"
                 >
-                  <span className="min-w-0 flex-1 truncate font-medium">{file.name}</span>
+                  <span className="min-w-0 flex-1 truncate font-medium">
+                    {file.name}
+                  </span>
                   {file.size !== null && (
                     <span className="shrink-0 text-neutral-500 tabular-nums">
                       {formatBytes(file.size)}
@@ -204,7 +220,10 @@ export default function SharePanel() {
         </div>
 
         <div>
-          <label htmlFor="share-text" className="mb-1.5 block text-[13px] font-semibold">
+          <label
+            htmlFor="share-text"
+            className="mb-1.5 block text-[13px] font-semibold"
+          >
             Text for the phone
           </label>
           <textarea
@@ -234,7 +253,8 @@ export default function SharePanel() {
           {receivedText && (
             <div className="mt-4 rounded-[16px] bg-black/[0.04] p-3.5 dark:bg-white/[0.06]">
               <p className="flex items-center gap-1.5 text-[12.5px] font-semibold text-neutral-500 dark:text-neutral-400">
-                <ClipboardPaste size={14} className="text-[#bf5af2]" /> From your phone
+                <ClipboardPaste size={14} className="text-[#bf5af2]" /> From
+                your phone
               </p>
               <p className="mt-1.5 text-[14px] break-words whitespace-pre-wrap select-text">
                 {receivedText.text}
@@ -257,10 +277,21 @@ export default function SharePanel() {
       </div>
 
       {error && (
-        <p role="alert" className="mt-4 rounded-[14px] bg-red-500/12 px-4 py-3 text-[13.5px] font-medium text-red-600 dark:text-red-400">
+        <p
+          role="alert"
+          className="mt-4 rounded-[14px] bg-red-500/12 px-4 py-3 text-[13.5px] font-medium text-red-600 dark:text-red-400"
+        >
           {error}
         </p>
       )}
+      <details>
+        <summary>Session messages ({history.length})</summary>
+        {history.map((m, i) => (
+          <p className="path" key={i}>
+            {m.direction} · {m.text}
+          </p>
+        ))}
+      </details>
     </section>
   );
 }

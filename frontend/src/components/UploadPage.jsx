@@ -38,19 +38,28 @@ function uploadOne(file, token, onProgress) {
         /* ignore */
       }
       if (xhr.status >= 200 && xhr.status < 300) resolve(data);
-      else reject(new Error(data?.error?.message || `Upload failed (${xhr.status})`));
+      else
+        reject(
+          new Error(data?.error?.message || `Upload failed (${xhr.status})`),
+        );
     };
     xhr.onerror = () =>
-      reject(new Error("Connection lost. Stay on the same Wi-Fi and keep this page open."));
+      reject(
+        new Error(
+          "Connection lost. Stay on the same Wi-Fi and keep this page open.",
+        ),
+      );
     const form = new FormData();
     form.append("file", file, file.name);
-    if (file.lastModified) form.append("last_modified", String(file.lastModified));
+    if (file.lastModified)
+      form.append("last_modified", String(file.lastModified));
     xhr.send(form);
   });
 }
 
 /** Files + text the computer shared into this session, plus text back. */
-function FromComputer({ token }) {
+function FromComputer({ token, expire }) {
+  const [history, remember] = useState([]);
   const [files, setFiles] = useState([]);
   const [computerText, setComputerText] = useState(null);
   const [draft, setDraft] = useState("");
@@ -72,13 +81,22 @@ function FromComputer({ token }) {
           fetch("/api/upload/text", { headers }),
         ]);
         if (cancelled) return;
-        if (filesRes.ok) setFiles(normalizeShareFiles(await filesRes.json().catch(() => null)));
+        setError((e) => (e?.startsWith("Offline") ? null : e));
+        if ([401, 429].includes(filesRes.status)) {
+          expire();
+          return;
+        }
+        if (filesRes.ok)
+          setFiles(
+            normalizeShareFiles(await filesRes.json().catch(() => null)),
+          );
         if (textRes.ok) {
           const data = await textRes.json().catch(() => null);
+          remember(data?.history || []);
           setComputerText(latestTextFrom(normalizeTextEntries(data), false));
         }
       } catch {
-        /* keep last state; next poll retries */
+        if (!cancelled) setError("Offline · retrying every three seconds");
       }
     };
     refresh();
@@ -151,7 +169,10 @@ function FromComputer({ token }) {
   };
 
   return (
-    <section className="glass rise-in mt-6 rounded-[28px] p-6" aria-label="From computer">
+    <section
+      className="glass rise-in mt-6 rounded-[28px] p-6"
+      aria-label="From computer"
+    >
       <h2 className="flex items-center gap-2 text-[18px] font-bold tracking-tight">
         <MonitorDown size={20} className="text-[#bf5af2]" /> From computer
       </h2>
@@ -164,7 +185,9 @@ function FromComputer({ token }) {
               className="flex items-center gap-3 rounded-[16px] bg-black/[0.04] px-3.5 py-2.5 dark:bg-white/[0.06]"
             >
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-[14px] font-semibold">{file.name}</span>
+                <span className="block truncate text-[14px] font-semibold">
+                  {file.name}
+                </span>
                 {file.size !== null && (
                   <span className="block text-[12px] text-neutral-500 tabular-nums">
                     {formatBytes(file.size)}
@@ -207,13 +230,20 @@ function FromComputer({ token }) {
             onClick={copyComputerText}
             className="glass-chip mt-2.5 flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-semibold"
           >
-            {copied ? <CheckCircle2 size={14} className="text-emerald-500" /> : <Copy size={14} />}
+            {copied ? (
+              <CheckCircle2 size={14} className="text-emerald-500" />
+            ) : (
+              <Copy size={14} />
+            )}
             {copied ? "Copied" : "Copy"}
           </button>
         </div>
       )}
 
-      <label htmlFor="phone-share-text" className="mt-5 mb-1.5 block text-[13px] font-semibold">
+      <label
+        htmlFor="phone-share-text"
+        className="mt-5 mb-1.5 block text-[13px] font-semibold"
+      >
         Send text to computer
       </label>
       <textarea
@@ -241,10 +271,21 @@ function FromComputer({ token }) {
       </button>
 
       {error && (
-        <p role="alert" className="mt-3 rounded-[12px] bg-red-500/12 px-3.5 py-2.5 text-[13px] font-medium text-red-600 dark:text-red-400">
+        <p
+          role="alert"
+          className="mt-3 rounded-[12px] bg-red-500/12 px-3.5 py-2.5 text-[13px] font-medium text-red-600 dark:text-red-400"
+        >
           {error}
         </p>
       )}
+      <details>
+        <summary>Messages · last ten during this session</summary>
+        {history.map((m, i) => (
+          <p className="path" key={i}>
+            {m.direction} · {m.text}
+          </p>
+        ))}
+      </details>
     </section>
   );
 }
@@ -269,7 +310,8 @@ export default function UploadPage() {
         headers: { "X-Upload-Token": credential },
       });
       const data = await res.json().catch(() => null);
-      if (!res.ok) throw new Error(data?.error?.message || "That code did not work.");
+      if (!res.ok)
+        throw new Error(data?.error?.message || "That code did not work.");
       setToken(credential);
       setInfo(data);
     } catch (err) {
@@ -285,7 +327,10 @@ export default function UploadPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const totalBytes = useMemo(() => items.reduce((s, i) => s + i.file.size, 0), [items]);
+  const totalBytes = useMemo(
+    () => items.reduce((s, i) => s + i.file.size, 0),
+    [items],
+  );
   const overall = useMemo(() => {
     if (!items.length) return 0;
     const loaded = items.reduce((s, i) => s + i.progress * i.file.size, 0);
@@ -296,7 +341,9 @@ export default function UploadPage() {
     totalBytes,
     sending,
   );
-  const finished = items.length > 0 && items.every((i) => i.state === "done" || i.state === "error");
+  const finished =
+    items.length > 0 &&
+    items.every((i) => i.state === "done" || i.state === "error");
   const succeeded = items.filter((i) => i.state === "done").length;
 
   const addFiles = (fileList) => {
@@ -327,22 +374,30 @@ export default function UploadPage() {
         const item = queue[index];
         index += 1;
         setItems((prev) =>
-          prev.map((i) => (i.id === item.id ? { ...i, state: "sending", error: null } : i)),
+          prev.map((i) =>
+            i.id === item.id ? { ...i, state: "sending", error: null } : i,
+          ),
         );
         try {
           await uploadOne(item.file, token, (ratio) =>
             setItems((prev) =>
-              prev.map((i) => (i.id === item.id ? { ...i, progress: ratio } : i)),
+              prev.map((i) =>
+                i.id === item.id ? { ...i, progress: ratio } : i,
+              ),
             ),
           );
           setItems((prev) =>
-            prev.map((i) => (i.id === item.id ? { ...i, state: "done", progress: 1 } : i)),
+            prev.map((i) =>
+              i.id === item.id ? { ...i, state: "done", progress: 1 } : i,
+            ),
           );
           setDoneCount((c) => c + 1);
         } catch (err) {
           setItems((prev) =>
             prev.map((i) =>
-              i.id === item.id ? { ...i, state: "error", error: err.message } : i,
+              i.id === item.id
+                ? { ...i, state: "error", error: err.message }
+                : i,
             ),
           );
         }
@@ -380,27 +435,42 @@ export default function UploadPage() {
             </p>
           )}
         </header>
-
+        {info && !checking && (
+          <nav className="row">
+            <a href="#photos">Send photos</a>
+            <a href="#sharing">Send text · Receive files and text</a>
+          </nav>
+        )}
+        <div id="photos" />
         {checking ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 py-20 text-neutral-500">
             <Loader2 className="animate-spin text-[#0a84ff]" size={30} />
-            <p className="text-[14.5px] font-medium">Connecting to your computer…</p>
+            <p className="text-[14.5px] font-medium">
+              Connecting to your computer…
+            </p>
           </div>
         ) : !info ? (
           <section className="glass rise-in mt-8 rounded-[28px] p-6">
-            <h2 className="text-[18px] font-bold tracking-tight">Enter the 6-digit code</h2>
+            <h2 className="text-[18px] font-bold tracking-tight">
+              Enter the 6-digit code
+            </h2>
             <p className="mt-1.5 text-[14px] leading-relaxed text-neutral-500 dark:text-neutral-400">
-              Start a Wi-Fi upload session in PhoneSync on your computer, then type the
-              code it shows — or scan its QR code with your camera.
+              Start a Wi-Fi upload session in PhoneSync on your computer, then
+              type the code it shows — or scan its QR code with your camera.
             </p>
             {infoError && (
-              <p role="alert" className="mt-4 rounded-[14px] bg-red-500/12 px-4 py-3 text-[13.5px] font-medium text-red-600 dark:text-red-400">
+              <p
+                role="alert"
+                className="mt-4 rounded-[14px] bg-red-500/12 px-4 py-3 text-[13.5px] font-medium text-red-600 dark:text-red-400"
+              >
                 {infoError}
               </p>
             )}
             <input
               value={code}
-              onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+              onChange={(e) =>
+                setCode(e.target.value.replace(/\D/g, "").slice(0, 6))
+              }
               inputMode="numeric"
               autoComplete="one-time-code"
               placeholder="000000"
@@ -418,7 +488,11 @@ export default function UploadPage() {
           </section>
         ) : finished && succeeded > 0 ? (
           <section className="glass rise-in mt-8 flex flex-col items-center rounded-[28px] p-8 text-center">
-            <CheckCircle2 size={56} className="text-emerald-500" strokeWidth={1.6} />
+            <CheckCircle2
+              size={56}
+              className="text-emerald-500"
+              strokeWidth={1.6}
+            />
             <h2 className="mt-4 text-[22px] font-bold tracking-tight">
               {succeeded} {succeeded === 1 ? "file" : "files"} sent
             </h2>
@@ -457,7 +531,9 @@ export default function UploadPage() {
               <span className="flex h-16 w-16 items-center justify-center rounded-[22px] bg-[#0a84ff]/15 text-[#0a84ff]">
                 <ImagePlus size={30} />
               </span>
-              <span className="mt-4 text-[18px] font-bold tracking-tight">Select Photos</span>
+              <span className="mt-4 text-[18px] font-bold tracking-tight">
+                Select Photos
+              </span>
               <span className="mt-1 text-[13.5px] text-neutral-500 dark:text-neutral-400">
                 Pick as many as you like — photos and videos
               </span>
@@ -472,7 +548,11 @@ export default function UploadPage() {
                       className="relative aspect-square overflow-hidden rounded-[18px] bg-neutral-300/60 shadow-[0_6px_20px_rgba(0,0,0,0.16)] dark:bg-neutral-800"
                     >
                       {item.url ? (
-                        <img src={item.url} alt="" className="h-full w-full object-cover" />
+                        <img
+                          src={item.url}
+                          alt=""
+                          className="h-full w-full object-cover"
+                        />
                       ) : (
                         <span className="flex h-full w-full flex-col items-center justify-center gap-1 text-white">
                           <Play size={24} fill="currentColor" />
@@ -485,7 +565,9 @@ export default function UploadPage() {
                         <span className="absolute inset-x-0 bottom-0 h-1.5 bg-black/30">
                           <span
                             className="block h-full bg-[#0a84ff] transition-[width] duration-200"
-                            style={{ width: `${Math.round(item.progress * 100)}%` }}
+                            style={{
+                              width: `${Math.round(item.progress * 100)}%`,
+                            }}
                           />
                         </span>
                       )}
@@ -523,7 +605,13 @@ export default function UploadPage() {
                   )}
                 </p>
                 {sending && (
-                  <div className="mt-2 h-2 overflow-hidden rounded-full bg-black/10 dark:bg-white/12" role="progressbar" aria-valuenow={Math.round(overall * 100)} aria-valuemin="0" aria-valuemax="100">
+                  <div
+                    className="mt-2 h-2 overflow-hidden rounded-full bg-black/10 dark:bg-white/12"
+                    role="progressbar"
+                    aria-valuenow={Math.round(overall * 100)}
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                  >
                     <div
                       className="h-full rounded-full bg-[#0a84ff] transition-[width] duration-200"
                       style={{ width: `${Math.round(overall * 100)}%` }}
@@ -536,31 +624,48 @@ export default function UploadPage() {
                   disabled={sending}
                   className="spring mt-4 flex w-full items-center justify-center gap-2 rounded-full bg-[#0a84ff] py-4 text-[17px] font-semibold text-white shadow-[0_14px_36px_rgba(10,132,255,0.5)] disabled:opacity-60"
                 >
-                  {sending ? <Loader2 size={19} className="animate-spin" /> : <UploadCloud size={19} />}
-                  {sending ? "Sending… keep this page open" : `Upload ${items.length} ${items.length === 1 ? "file" : "files"}`}
+                  {sending ? (
+                    <Loader2 size={19} className="animate-spin" />
+                  ) : (
+                    <UploadCloud size={19} />
+                  )}
+                  {sending
+                    ? "Sending… keep this page open"
+                    : `Upload ${items.length} ${items.length === 1 ? "file" : "files"}`}
                 </button>
                 {!sending && items.some((i) => i.state === "error") && (
                   <p className="mt-3 flex items-center justify-center gap-1.5 text-[13px] text-neutral-500">
-                    <Trash2 size={14} /> Remove failed files or tap Upload to retry them.
+                    <Trash2 size={14} /> Remove failed files or tap Upload to
+                    retry them.
                   </p>
                 )}
               </>
             )}
           </>
         )}
-
-        {info && !checking && <FromComputer token={token} />}
-
         <footer className="mt-auto pt-10 text-center text-[12.5px] leading-relaxed text-neutral-400">
           <p className="flex items-center justify-center gap-1.5 font-medium">
             <ShieldCheck size={14} className="text-emerald-500" />
             Direct to your computer over Wi-Fi — nothing goes to the cloud.
           </p>
           <p className="mt-1.5">
-            Note: Safari may send HEIC photos as JPG. For original HEIC files, use the
-            USB cable in PhoneSync.
+            Note: Safari may send HEIC photos as JPG. For original HEIC files,
+            use the USB cable in PhoneSync.
           </p>
         </footer>
+        <div id="sharing">
+          {info && !checking && (
+            <FromComputer
+              token={token}
+              expire={() => {
+                setInfo(null);
+                setInfoError(
+                  "Session unavailable. Scan a fresh QR code to reconnect.",
+                );
+              }}
+            />
+          )}
+        </div>{" "}
       </div>
     </div>
   );
