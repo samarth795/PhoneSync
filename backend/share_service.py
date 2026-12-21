@@ -85,12 +85,14 @@ class ShareStore:
     def __init__(self) -> None:
         self._files: dict[str, SharedFile] = {}
         self._temp_dir: Path | None = None
+        self.history = []
         self.desktop_text: SharedText | None = None
         self.phone_text: SharedText | None = None
 
     # -- lifecycle ---------------------------------------------------------
 
     def clear(self) -> None:
+        self.history.clear()
         self._files.clear()
         self.desktop_text = None
         self.phone_text = None
@@ -168,6 +170,10 @@ class ShareStore:
                 action=f"Keep shared text under {MAX_SHARE_TEXT_CHARS} characters.",
                 status_code=422,
             )
+        if text:
+            self.history = [*self.history[-9:], {"direction": direction, "text": text}]
+        else:
+            self.history = [row for row in self.history if row["direction"] != direction]
         value = SharedText(text=text) if text else None
         if direction == "desktop":
             self.desktop_text = value
@@ -177,6 +183,7 @@ class ShareStore:
 
     def text_payload(self) -> dict[str, Any]:
         return {
+            **({"history": self.history} if self.history else {}),
             "desktop": self.desktop_text.public() if self.desktop_text else None,
             "phone": self.phone_text.public() if self.phone_text else None,
         }

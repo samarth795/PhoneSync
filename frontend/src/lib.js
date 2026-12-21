@@ -6,7 +6,9 @@ export async function api(path, options) {
   if (!res.ok) {
     const error = data?.error;
     throw new Error(
-      error ? `${error.message}${error.action ? ` ${error.action}` : ""}` : `Request failed (${res.status})`,
+      error
+        ? `${error.message}${error.action ? ` ${error.action}` : ""}`
+        : `Request failed (${res.status})`,
     );
   }
   return data;
@@ -21,7 +23,10 @@ export const previewUrl = (deviceId, itemId) =>
 export function formatBytes(bytes) {
   if (!bytes) return "0 B";
   const units = ["B", "KB", "MB", "GB"];
-  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const i = Math.min(
+    Math.floor(Math.log(bytes) / Math.log(1024)),
+    units.length - 1,
+  );
   return `${(bytes / 1024 ** i).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
@@ -42,6 +47,11 @@ function startOfDay(d) {
   return copy;
 }
 
+const weekday = new Intl.DateTimeFormat(undefined, { weekday: "long" });
+const monthYear = new Intl.DateTimeFormat(undefined, {
+  month: "long",
+  year: "numeric",
+});
 export function groupLabel(iso) {
   if (!iso) return "Unknown date";
   const date = new Date(iso);
@@ -51,17 +61,20 @@ export function groupLabel(iso) {
   if (diffDays === 0) return "Today";
   if (diffDays === 1) return "Yesterday";
   if (diffDays < 7) {
-    return date.toLocaleDateString(undefined, { weekday: "long" });
+    return weekday.format(date);
   }
-  return date.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  return monthYear.format(date);
 }
 
 /** Group newest-first items into [{ label, items }] preserving order. */
 export function groupByDate(items) {
+  const labels = new Map();
   const groups = [];
   let current = null;
   for (const item of items) {
-    const label = groupLabel(item.modified_at);
+    const key = startOfDay(new Date(item.modified_at || 0)).getTime();
+    if (!labels.has(key)) labels.set(key, groupLabel(item.modified_at));
+    const label = labels.get(key);
     if (!current || current.label !== label) {
       current = { label, items: [] };
       groups.push(current);
@@ -101,7 +114,10 @@ export function saveTemplate(value) {
 const pad2 = (n) => String(n).padStart(2, "0");
 
 /** Render a filename template for preview. Extension is handled separately. */
-export function renderTemplate(template, { original = "IMG_1234", date = new Date(), index = 1 } = {}) {
+export function renderTemplate(
+  template,
+  { original = "IMG_1234", date = new Date(), index = 1 } = {},
+) {
   const d = date instanceof Date ? date : new Date(date);
   const values = {
     "{original}": original,
@@ -110,7 +126,10 @@ export function renderTemplate(template, { original = "IMG_1234", date = new Dat
     "{index}": String(index),
   };
   const rendered = (template || DEFAULT_TEMPLATE)
-    .replace(/\{(original|date|time|index)\}/g, (token) => values[token] ?? token)
+    .replace(
+      /\{(original|date|time|index)\}/g,
+      (token) => values[token] ?? token,
+    )
     .replace(/[\\/:*?"<>|]/g, "-")
     .trim();
   return rendered || original;
@@ -155,7 +174,8 @@ export function formatRate(bytesPerSecond) {
 }
 
 export function formatEta(seconds) {
-  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return null;
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds))
+    return null;
   if (seconds < 1) return "almost done";
   const total = Math.ceil(seconds);
   if (total < 60) return `${total}s left`;
@@ -207,13 +227,20 @@ export function useTransferRate(bytesDone, bytesTotal, active) {
   const remaining =
     bytesTotal && bytesTotal > bytesDone ? bytesTotal - bytesDone : 0;
   const etaSeconds = rate > 0 && remaining > 0 ? remaining / rate : null;
-  return { rate, rateLabel: formatRate(rate), etaSeconds, etaLabel: formatEta(etaSeconds) };
+  return {
+    rate,
+    rateLabel: formatRate(rate),
+    etaSeconds,
+    etaLabel: formatEta(etaSeconds),
+  };
 }
 
 /* ---- Share / clipboard payloads (tolerant of shape variations) ---- */
 
 export function normalizeShareFiles(data) {
-  const list = Array.isArray(data) ? data : data?.files || data?.items || data?.shared || [];
+  const list = Array.isArray(data)
+    ? data
+    : data?.files || data?.items || data?.shared || [];
   if (!Array.isArray(list)) return [];
   return list
     .map((file) => ({
@@ -230,12 +257,14 @@ export function normalizeTextEntries(data) {
   if (!data) return [];
   const asEntry = (entry, fromPhone) => {
     if (!entry) return null;
-    if (typeof entry === "string") return { text: entry, from_phone: fromPhone, at: null };
+    if (typeof entry === "string")
+      return { text: entry, from_phone: fromPhone, at: null };
     const text = entry.text ?? entry.message ?? entry.content;
     if (!text) return null;
     return {
       text,
-      from_phone: entry.from_phone ?? (entry.from ? entry.from === "phone" : fromPhone),
+      from_phone:
+        entry.from_phone ?? (entry.from ? entry.from === "phone" : fromPhone),
       at: entry.at || entry.created_at || entry.updated_at || null,
     };
   };
@@ -247,13 +276,18 @@ export function normalizeTextEntries(data) {
   const single = asEntry(data, data.from_phone);
   if (single) entries.push(single);
   for (const [key, fromPhone] of [
+    ["phone", true],
+    ["desktop", false],
     ["from_phone_text", true],
     ["latest_from_phone", true],
     ["from_computer_text", false],
     ["latest_from_computer", false],
   ]) {
     const entry = asEntry(data[key], fromPhone);
-    if (entry && !entries.some((e) => e.text === entry.text && e.from_phone === fromPhone)) {
+    if (
+      entry &&
+      !entries.some((e) => e.text === entry.text && e.from_phone === fromPhone)
+    ) {
       entries.push(entry);
     }
   }
@@ -269,9 +303,13 @@ export function normalizeTextEntries(data) {
 export function latestTextFrom(entries, fromPhone) {
   const matching = entries.filter((e) => Boolean(e.from_phone) === fromPhone);
   if (!matching.length) return null;
-  const stamped = matching.filter((e) => e.at && !Number.isNaN(Date.parse(e.at)));
+  const stamped = matching.filter(
+    (e) => e.at && !Number.isNaN(Date.parse(e.at)),
+  );
   if (stamped.length) {
-    return stamped.reduce((a, b) => (Date.parse(b.at) >= Date.parse(a.at) ? b : a));
+    return stamped.reduce((a, b) =>
+      Date.parse(b.at) >= Date.parse(a.at) ? b : a,
+    );
   }
   return matching[matching.length - 1];
 }

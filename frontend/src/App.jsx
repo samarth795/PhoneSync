@@ -1,4 +1,31 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Activity,
+  Albums,
+  Cleanup,
+  Collections,
+  Compare,
+  Filters,
+  Insights,
+} from "./components/Library";
+import { bytes, day, matches, read, write } from "./library";
+import {
+  Star,
+  History,
+  Brush,
+  CalendarDays,
+  Shuffle,
+  HardDrive,
+  LayoutGrid,
+} from "lucide-react";
+import {
+  lazy,
+  useDeferredValue,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Cable,
   Clapperboard,
@@ -19,14 +46,21 @@ import {
   X,
 } from "lucide-react";
 import VirtualGrid from "./components/VirtualGrid.jsx";
-import Preview from "./components/Preview.jsx";
-import SaveDialog from "./components/SaveDialog.jsx";
-import WifiUpload from "./components/WifiUpload.jsx";
-import SettingsPage from "./components/SettingsPage.jsx";
+const Preview = lazy(() => import("./components/Preview.jsx"));
+const SaveDialog = lazy(() => import("./components/SaveDialog.jsx"));
+const WifiUpload = lazy(() => import("./components/WifiUpload.jsx"));
+const SettingsPage = lazy(() => import("./components/SettingsPage.jsx"));
 import { CoffeeButton } from "./components/CoffeeModal.jsx";
 import { api, formatBytes, groupByDate, thumbUrl } from "./lib.js";
 
 const NAV = [
+  { id: "library", label: "All media", icon: LayoutGrid },
+  { id: "today", label: "On This Day", icon: CalendarDays },
+  { id: "shuffle", label: "Shuffle", icon: Shuffle },
+  { id: "largest", label: "Largest files", icon: HardDrive },
+  { id: "collections", label: "Collections", icon: Star },
+  { id: "cleanup", label: "Cleanup", icon: Brush },
+  { id: "activity", label: "Activity", icon: History },
   { id: "photos", label: "Photos", icon: Images },
   { id: "videos", label: "Videos", icon: Clapperboard },
   { id: "recents", label: "Recents", icon: Clock3 },
@@ -44,7 +78,9 @@ function useTheme() {
   // dark -> light -> auto, so from auto-dark the first click landed on
   // explicit dark and nothing appeared to change). Auto stays available
   // in Settings.
-  const [theme, setTheme] = useState(() => localStorage.getItem("phonesync-theme") || "auto");
+  const [theme, setTheme] = useState(
+    () => localStorage.getItem("phonesync-theme") || "auto",
+  );
   const [systemDark, setSystemDark] = useState(
     () => window.matchMedia("(prefers-color-scheme: dark)").matches,
   );
@@ -59,7 +95,10 @@ function useTheme() {
     theme === "dark" || (theme === "auto" && systemDark) ? "dark" : "light";
   useEffect(() => {
     localStorage.setItem("phonesync-theme", theme);
-    document.documentElement.classList.toggle("dark", effectiveTheme === "dark");
+    document.documentElement.classList.toggle(
+      "dark",
+      effectiveTheme === "dark",
+    );
   }, [theme, effectiveTheme]);
   const toggleTheme = useCallback(() => {
     const next = effectiveTheme === "dark" ? "light" : "dark";
@@ -153,7 +192,7 @@ function EmptyState({ device, pairing, onPair, error }) {
 
 export default function App() {
   const [theme, setTheme, effectiveTheme, toggleTheme] = useTheme();
-  const [view, setView] = useState("photos");
+  const [view, setView] = useState("library");
   const [devices, setDevices] = useState([]);
   const [deviceError, setDeviceError] = useState(null);
   const [items, setItems] = useState([]);
@@ -181,25 +220,82 @@ export default function App() {
   const device = devices[0] || null;
   const connected = device?.status === "connected";
 
+  const [advanced, setAdvanced] = useState({});
+  const [metadata, setMetadata] = useState({});
+  const [active, setActive] = useState("Favourites");
+  const [revision, revise] = useState(0);
+  const key = "collections:" + device?.id;
+  const books = useMemo(
+    () => read(key, [{ name: "Favourites", ids: [] }]),
+    [key, revision],
+  );
+  const change = (list) => {
+    if (write(key, list)) revise((n) => n + 1);
+  };
+  const bookProps = { books, active, setActive, change };
+  const members = useMemo(
+    () => new Set((books.find((b) => b.name === active) || books[0]).ids),
+    [books, active],
+  );
+  const [compare, setCompare] = useState(false);
+  const [review, setReview] = useState(false);
+  const [duplicates, setDuplicates] = useState(null);
+  const [seed, shuffle] = useState(0);
+  const [off, turnOff] = useState(false);
+  const [menu, setMenu] = useState(false);
+  const deferred = useDeferredValue(query);
+  const sequence = useRef(0);
+  useEffect(() => {
+    if (off) return;
+    const beat = () =>
+      api("/api/heartbeat", { method: "POST" })
+        .then((r) => {
+          if (!r.running) turnOff(true);
+        })
+        .catch(() => {});
+    beat();
+    const timer = setInterval(beat, 18000);
+    return () => clearInterval(timer);
+  }, [off]);
+  function go(id) {
+    setMenu(false);
+    setAlbum(null);
+    exitSelection();
+    setReview(false);
+    setQuery("");
+    setAdvanced({});
+    setYearFilter("all");
+    setNewOnly(false);
+    setMediaFilter(id === "screenshots" ? "screenshots" : "all");
+    setView(id === "screenshots" ? "library" : id);
+    if (id === "shuffle") shuffle((n) => n + 1);
+  }
   const loadPhotos = useCallback(async (deviceId, refresh = false) => {
+    const ticket = ++sequence.current;
     setLoading(true);
     setLoadError(null);
     try {
       const page = await api(
         `/api/devices/${encodeURIComponent(deviceId)}/photos?limit=20000${refresh ? "&refresh=true" : ""}`,
       );
+      if (ticket !== sequence.current) return;
+      setDuplicates(null);
+      setMetadata({});
+      setReview(false);
       setItems(page.items);
       loadedForRef.current = deviceId;
     } catch (err) {
-      setLoadError(err.message);
+      if (ticket === sequence.current) setLoadError(err.message);
     } finally {
-      setLoading(false);
+      if (ticket === sequence.current) setLoading(false);
     }
   }, []);
 
   const loadImportIndex = useCallback(async (deviceId) => {
     try {
-      const data = await api(`/api/import-index?device_id=${encodeURIComponent(deviceId)}`);
+      const data = await api(
+        `/api/import-index?device_id=${encodeURIComponent(deviceId)}`,
+      );
       setImportedKeys(new Set(data?.imported_keys || []));
     } catch {
       setImportedKeys(null); // unknown — New-only stays disabled rather than guessing
@@ -208,6 +304,7 @@ export default function App() {
 
   // Live plug/unplug/trust updates.
   useEffect(() => {
+    if (off) return;
     let source;
     const apply = (list, error) => {
       setDevices(list);
@@ -221,18 +318,28 @@ export default function App() {
       const payload = JSON.parse(event.data);
       apply(
         payload.devices,
-        payload.error ? `${payload.error.message} ${payload.error.action || ""}`.trim() : null,
+        payload.error
+          ? `${payload.error.message} ${payload.error.action || ""}`.trim()
+          : null,
       );
     });
     return () => source.close();
-  }, []);
+  }, [off]);
 
   useEffect(() => {
     if (connected && loadedForRef.current !== device.id) {
       loadPhotos(device.id);
       loadImportIndex(device.id);
     }
-    if (!connected && loadedForRef.current) {
+    if (
+      !connected ||
+      (loadedForRef.current && loadedForRef.current !== device.id)
+    ) {
+      if (!connected) sequence.current++;
+      setSaveItems(null);
+      setCompare(false);
+      setDuplicates(null);
+      setMetadata({});
       loadedForRef.current = null;
       setItems([]);
       setPreviewIndex(null);
@@ -247,7 +354,9 @@ export default function App() {
     if (!device) return;
     setPairing(true);
     try {
-      await api(`/api/devices/${encodeURIComponent(device.id)}/pair`, { method: "POST" });
+      await api(`/api/devices/${encodeURIComponent(device.id)}/pair`, {
+        method: "POST",
+      });
       const list = await api("/api/devices");
       setDevices(list);
     } catch (err) {
@@ -263,7 +372,10 @@ export default function App() {
       videos: items.filter((i) => i.kind === "video").length,
       live: items.filter((i) => i.kind === "live_photo").length,
       total: items.length,
-      bytes: items.reduce((sum, i) => sum + i.size_bytes + (i.companion_size_bytes || 0), 0),
+      bytes: items.reduce(
+        (sum, i) => sum + i.size_bytes + (i.companion_size_bytes || 0),
+        0,
+      ),
     }),
     [items],
   );
@@ -280,34 +392,81 @@ export default function App() {
       .sort((a, b) => b.items.length - a.items.length);
   }, [items]);
 
+  const queue = review ? selectedIds : null;
   const visibleItems = useMemo(() => {
     let list = items;
+    if (view === "cleanup" && queue)
+      return items.filter((i) => queue.has(i.id));
+    if (view === "cleanup" && duplicates) list = duplicates.flat();
+    if (view === "collections") list = list.filter((i) => members.has(i.id));
+    if (view === "today") {
+      const now = day({ modified_at: Date.now() });
+      list = list.filter(
+        (i) => day(i).slice(5) === now.slice(5) && day(i) !== now,
+      );
+    }
+    if (Object.keys(advanced).length)
+      list = list.filter((i) => matches(i, advanced, metadata[i.id]));
     if (view === "photos") list = list.filter((i) => i.kind !== "video");
     if (view === "videos") list = list.filter((i) => i.kind === "video");
     if (view === "recents") {
       const cutoff = Date.now() - 30 * 86400000;
-      const recent = list.filter((i) => i.modified_at && new Date(i.modified_at) > cutoff);
+      const recent = list.filter(
+        (i) => i.modified_at && new Date(i.modified_at) > cutoff,
+      );
       list = recent.length ? recent : list.slice(0, 500);
     }
     if (mediaFilter === "photos") list = list.filter((i) => i.kind === "photo");
     if (mediaFilter === "videos") list = list.filter((i) => i.kind === "video");
-    if (mediaFilter === "live") list = list.filter((i) => i.kind === "live_photo");
-    if (mediaFilter === "screenshots") list = list.filter((i) => i.is_screenshot);
-    if (newOnly && importedKeys) list = list.filter((i) => !importedKeys.has(i.id));
+    if (mediaFilter === "live")
+      list = list.filter((i) => i.kind === "live_photo");
+    if (mediaFilter === "screenshots")
+      list = list.filter((i) => i.is_screenshot);
+    if (newOnly && importedKeys)
+      list = list.filter((i) => !importedKeys.has(i.id));
     if (yearFilter !== "all")
       list = list.filter(
-        (i) => i.modified_at && new Date(i.modified_at).getFullYear() === Number(yearFilter),
+        (i) =>
+          i.modified_at &&
+          new Date(i.modified_at).getFullYear() === Number(yearFilter),
       );
     if (album) list = list.filter((i) => i.folder === album);
-    if (query.trim()) {
-      const q = query.trim().toLowerCase();
+    if (deferred.trim()) {
+      const q = deferred.trim().toLowerCase();
       list = list.filter((i) => i.name.toLowerCase().includes(q));
     }
+    if (view === "largest" || (view === "cleanup" && !duplicates))
+      return [...list].sort((a, b) => bytes(b) - bytes(a));
+    if (view === "shuffle") {
+      list = [...list];
+      for (let i = list.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [list[i], list[j]] = [list[j], list[i]];
+      }
+      return list;
+    }
     return sortOrder === "oldest" ? [...list].reverse() : list;
-  }, [items, view, album, query, mediaFilter, yearFilter, sortOrder, newOnly, importedKeys]);
+  }, [
+    items,
+    view,
+    album,
+    deferred,
+    members,
+    advanced,
+    metadata,
+    queue,
+    duplicates,
+    seed,
+    mediaFilter,
+    yearFilter,
+    sortOrder,
+    newOnly,
+    importedKeys,
+  ]);
 
   const newCount = useMemo(
-    () => (importedKeys ? items.filter((i) => !importedKeys.has(i.id)).length : null),
+    () =>
+      importedKeys ? items.filter((i) => !importedKeys.has(i.id)).length : null,
     [items, importedKeys],
   );
   const visibleNewIds = useMemo(
@@ -336,8 +495,45 @@ export default function App() {
     return [...map.entries()].sort((a, b) => a[0] - b[0]);
   }, [items]);
 
-  const groups = useMemo(() => groupByDate(visibleItems), [visibleItems]);
-  const showGrid = connected && ["photos", "videos", "recents"].includes(view);
+  const groups = useMemo(() => {
+    if (view === "cleanup" && duplicates && !review) {
+      const ids = new Set(visibleItems.map((i) => i.id));
+      return duplicates
+        .map((g, i) => ({
+          label: "Match " + (i + 1) + " · " + formatBytes(bytes(g[0])),
+          items: g.filter((i) => ids.has(i.id)),
+        }))
+        .filter((g) => g.items.length);
+    }
+    return ["shuffle", "largest", "cleanup"].includes(view)
+      ? [
+          {
+            label: review
+              ? "Review queue"
+              : view === "shuffle"
+                ? "Random order"
+                : "Largest first",
+            items: visibleItems,
+          },
+        ]
+      : groupByDate(visibleItems);
+  }, [visibleItems, view, duplicates, review]);
+  useEffect(() => {
+    lastClickedRef.current = null;
+  }, [visibleItems]);
+  const showGrid =
+    connected &&
+    [
+      "photos",
+      "videos",
+      "recents",
+      "library",
+      "today",
+      "largest",
+      "shuffle",
+      "cleanup",
+      "collections",
+    ].includes(view);
   const title =
     view === "albums"
       ? "Albums"
@@ -347,9 +543,9 @@ export default function App() {
           ? "Settings"
           : view === "wifi"
             ? "Wi-Fi Upload"
-          : album
-            ? album.split("/").pop()
-            : NAV.find((n) => n.id === view)?.label;
+            : album
+              ? album.split("/").pop()
+              : NAV.find((n) => n.id === view)?.label;
 
   const openItem = (item) => {
     const index = visibleItems.findIndex((i) => i.id === item.id);
@@ -365,18 +561,20 @@ export default function App() {
   useEffect(() => {
     if (!selectionMode) return;
     const onKey = (e) => {
-      if (e.key === "Escape" && previewIndex === null && !saveItems) exitSelection();
+      if (e.key === "Escape" && !compare && previewIndex === null && !saveItems)
+        exitSelection();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectionMode, previewIndex, saveItems, exitSelection]);
+  }, [selectionMode, compare, previewIndex, saveItems, exitSelection]);
 
   const toggleSelect = (item, event) => {
-    const index = visibleItems.findIndex((i) => i.id === item.id);
+    const index = visibleItems.indexOf(item);
+    const anchor = lastClickedRef.current;
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      if (event?.shiftKey && lastClickedRef.current !== null && index >= 0) {
-        const [from, to] = [lastClickedRef.current, index].sort((a, b) => a - b);
+      if (event?.shiftKey && anchor !== null && index >= 0) {
+        const [from, to] = [anchor, index].sort((a, b) => a - b);
         const select = !prev.has(item.id);
         for (let i = from; i <= to; i += 1) {
           if (select) next.add(visibleItems[i].id);
@@ -417,21 +615,40 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e) => {
-      const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "");
-      if (typing || previewIndex !== null || saveItems) return;
-      if (e.key === "?") setView("settings");
+      const typing = /INPUT|TEXTAREA|SELECT/.test(
+        document.activeElement?.tagName || "",
+      );
+      if (
+        document.querySelector('[role="dialog"]') ||
+        typing ||
+        previewIndex !== null ||
+        saveItems
+      )
+        return;
+      if (e.key === "?") go("settings");
       if ((e.key === "s" || e.key === "S") && showGrid) {
         if (selectionMode) exitSelection();
         else setSelectionMode(true);
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a" && selectionMode) {
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        e.key.toLowerCase() === "a" &&
+        selectionMode
+      ) {
         e.preventDefault();
         setSelectedIds(new Set(visibleItems.map((i) => i.id)));
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [previewIndex, saveItems, showGrid, selectionMode, exitSelection, visibleItems]);
+  }, [
+    previewIndex,
+    saveItems,
+    showGrid,
+    selectionMode,
+    exitSelection,
+    visibleItems,
+  ]);
 
   const selectedItems = useMemo(
     () => items.filter((i) => selectedIds.has(i.id)),
@@ -442,10 +659,35 @@ export default function App() {
     0,
   );
 
+  async function shutdown() {
+    if (!confirm("Turn off PhoneSync and end Wi-Fi sharing?")) return;
+    try {
+      await api("/api/shutdown", { method: "POST" });
+      turnOff(true);
+    } catch (e) {
+      alert(e.message);
+    }
+  }
+
+  if (off)
+    return (
+      <div className="mesh-bg grid h-full place-items-center">
+        <article
+          role="status"
+          className="glass rounded-3xl p-8 text-center dark:text-white"
+        >
+          <h1 className="text-2xl font-bold">PhoneSync is off</h1>
+          <p>Close this tab and relaunch the app to reconnect.</p>
+        </article>
+      </div>
+    );
   return (
     <div className="mesh-bg flex h-full text-neutral-900 dark:text-white">
       {/* Sidebar */}
-      <aside className="glass m-3 mr-0 flex w-[264px] shrink-0 flex-col rounded-[28px]">
+      <aside
+        data-open={menu}
+        className="side glass m-3 mr-0 flex w-[264px] shrink-0 flex-col rounded-[28px]"
+      >
         <div className="px-5 pt-6 pb-4">
           <h1 className="text-[22px] font-bold tracking-tight">
             Phone<span className="text-[#0a84ff]">Sync</span>
@@ -461,9 +703,15 @@ export default function App() {
               <Smartphone size={20} />
             </div>
             <div className="min-w-0">
-              <p className="truncate text-[14px] font-semibold">{device?.name || "No iPhone"}</p>
+              <p className="truncate text-[14px] font-semibold">
+                {device?.name || "No iPhone"}
+              </p>
               <p className="truncate text-[12px] text-neutral-500 dark:text-neutral-400">
-                {device ? [device.model, device.os_version].filter(Boolean).join(" · ") : "Plug in a cable"}
+                {device
+                  ? [device.model, device.os_version]
+                      .filter(Boolean)
+                      .join(" · ")
+                  : "Plug in a cable"}
               </p>
             </div>
           </div>
@@ -476,15 +724,19 @@ export default function App() {
           {NAV.map(({ id, label, icon: Icon }) => {
             const active = view === id && !album;
             const count =
-              id === "photos" ? counts.photos : id === "videos" ? counts.videos : id === "albums" ? albums.length : null;
+              id === "photos"
+                ? counts.photos
+                : id === "videos"
+                  ? counts.videos
+                  : id === "albums"
+                    ? albums.length
+                    : null;
             return (
               <button
                 key={id}
                 type="button"
                 onClick={() => {
-                  setView(id);
-                  setAlbum(null);
-                  exitSelection();
+                  go(id);
                 }}
                 aria-current={active ? "page" : undefined}
                 className={`flex w-full items-center gap-2.5 rounded-[11px] px-3 py-[7px] text-[14.5px] transition focus-visible:ring-2 focus-visible:ring-[#0a84ff] ${
@@ -496,7 +748,9 @@ export default function App() {
                 <Icon size={18} strokeWidth={active ? 2.2 : 1.9} />
                 <span className="flex-1 text-left">{label}</span>
                 {count !== null && connected && (
-                  <span className={`text-[12px] tabular-nums ${active ? "text-white/85" : "text-neutral-400"}`}>
+                  <span
+                    className={`text-[12px] tabular-nums ${active ? "text-white/85" : "text-neutral-400"}`}
+                  >
                     {count.toLocaleString()}
                   </span>
                 )}
@@ -506,13 +760,17 @@ export default function App() {
         </nav>
 
         <div className="px-3 pt-2">
+          <button className="power" onClick={shutdown}>
+            Turn off PhoneSync
+          </button>
           <CoffeeButton className="w-full" />
         </div>
 
         <div className="px-5 py-4 text-[12px] leading-relaxed text-neutral-400">
           {connected ? (
             <>
-              {counts.total.toLocaleString()} items · {formatBytes(counts.bytes)}
+              {counts.total.toLocaleString()} items ·{" "}
+              {formatBytes(counts.bytes)}
               <br />
               Nothing is copied until you save.
             </>
@@ -526,7 +784,16 @@ export default function App() {
       <main className="relative flex min-w-0 flex-1 flex-col">
         <header className="glass-soft z-20 m-3 mb-0 flex items-center gap-3 rounded-[24px] px-6 py-3.5">
           <div className="min-w-0 flex-1">
-            <h2 className="truncate text-[20px] font-bold tracking-tight">{title}</h2>
+            <button
+              className="mobile-menu"
+              aria-expanded={menu}
+              onClick={() => setMenu(!menu)}
+            >
+              Menu
+            </button>
+            <h2 className="truncate text-[20px] font-bold tracking-tight">
+              {title}
+            </h2>
             {showGrid && connected && (
               <p className="text-[12.5px] font-medium text-neutral-500 dark:text-neutral-400">
                 {visibleItems.length.toLocaleString()} items
@@ -538,7 +805,7 @@ export default function App() {
 
           {showGrid && (
             <>
-              <label className="relative hidden md:block">
+              <label className="relative block">
                 <Search
                   size={16}
                   className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-neutral-400"
@@ -569,7 +836,9 @@ export default function App() {
               <>
                 <button
                   type="button"
-                  onClick={() => setSelectedIds(new Set(visibleItems.map((i) => i.id)))}
+                  onClick={() =>
+                    setSelectedIds(new Set(visibleItems.map((i) => i.id)))
+                  }
                   className="rounded-full bg-black/[0.05] px-4 py-2 text-[13.5px] font-semibold transition hover:bg-black/[0.09] focus-visible:ring-2 focus-visible:ring-[#0a84ff] dark:bg-white/[0.09]"
                 >
                   Select all
@@ -578,7 +847,9 @@ export default function App() {
                   type="button"
                   disabled={visibleNewIds.length === 0}
                   onClick={() =>
-                    setSelectedIds((prev) => new Set([...prev, ...visibleNewIds]))
+                    setSelectedIds(
+                      (prev) => new Set([...prev, ...visibleNewIds]),
+                    )
                   }
                   title={
                     importedKeys
@@ -588,7 +859,9 @@ export default function App() {
                   className="flex items-center gap-1.5 rounded-full bg-black/[0.05] px-4 py-2 text-[13.5px] font-semibold transition hover:bg-black/[0.09] focus-visible:ring-2 focus-visible:ring-[#0a84ff] disabled:opacity-40 dark:bg-white/[0.09]"
                 >
                   <Sparkles size={15} className="text-[#bf5af2]" />
-                  Select new{visibleNewIds.length > 0 && ` (${visibleNewIds.length.toLocaleString()})`}
+                  Select new
+                  {visibleNewIds.length > 0 &&
+                    ` (${visibleNewIds.length.toLocaleString()})`}
                 </button>
                 <button
                   type="button"
@@ -610,7 +883,12 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => { if (device) { loadPhotos(device.id, true); loadImportIndex(device.id); } }}
+            onClick={() => {
+              if (device) {
+                loadPhotos(device.id, true);
+                loadImportIndex(device.id);
+              }
+            }}
             disabled={!connected || loading}
             aria-label="Refresh library"
             className="flex h-9 w-9 items-center justify-center rounded-full bg-black/[0.05] transition hover:bg-black/[0.09] focus-visible:ring-2 focus-visible:ring-[#0a84ff] disabled:opacity-40 dark:bg-white/[0.09] dark:hover:bg-white/[0.14]"
@@ -666,7 +944,10 @@ export default function App() {
             </select>
             <button
               type="button"
-              onClick={() => setSortOrder(sortOrder === "newest" ? "oldest" : "newest")}
+              hidden={["largest", "cleanup", "shuffle"].includes(view)}
+              onClick={() =>
+                setSortOrder(sortOrder === "newest" ? "oldest" : "newest")
+              }
               className="spring rounded-full bg-black/[0.05] px-3.5 py-1.5 text-[13px] font-semibold hover:bg-black/[0.09] focus-visible:ring-2 focus-visible:ring-[#0a84ff] dark:bg-white/[0.09]"
             >
               {sortOrder === "newest" ? "Newest first" : "Oldest first"}
@@ -693,14 +974,19 @@ export default function App() {
               {newCount !== null && (
                 <span
                   className={`rounded-full px-1.5 py-px text-[11.5px] font-bold tabular-nums ${
-                    newOnly ? "bg-white/25 text-white" : "bg-[#bf5af2]/15 text-[#bf5af2]"
+                    newOnly
+                      ? "bg-white/25 text-white"
+                      : "bg-[#bf5af2]/15 text-[#bf5af2]"
                   }`}
                 >
                   {newCount.toLocaleString()} new
                 </span>
               )}
             </button>
-            {(mediaFilter !== "all" || yearFilter !== "all" || query || newOnly) && (
+            {(mediaFilter !== "all" ||
+              yearFilter !== "all" ||
+              query ||
+              newOnly) && (
               <button
                 type="button"
                 onClick={() => {
@@ -717,8 +1003,33 @@ export default function App() {
           </div>
         )}
 
+        {showGrid && (
+          <Filters
+            value={advanced}
+            set={setAdvanced}
+            snapshot={{ query, yearFilter, newOnly, mediaFilter, sortOrder }}
+            restore={(p) => {
+              setAdvanced(p.value);
+              setQuery(p.query);
+              setYearFilter(p.yearFilter);
+              setMediaFilter(p.mediaFilter);
+              setSortOrder(p.sortOrder);
+              setNewOnly(p.newOnly);
+            }}
+          />
+        )}
+        {showGrid && view === "collections" && <Collections {...bookProps} />}
+        {showGrid && view === "cleanup" && (
+          <Cleanup
+            {...{ items, duplicates, setDuplicates, review, setReview }}
+            selected={selectedIds}
+            visible={visibleItems}
+            deviceId={device.id}
+          />
+        )}
         {view === "settings" ? (
           <SettingsPage
+            shutdown={shutdown}
             theme={theme}
             setTheme={setTheme}
             tileSize={tileSize}
@@ -726,10 +1037,38 @@ export default function App() {
           />
         ) : view === "wifi" ? (
           <WifiUpload />
+        ) : !connected || loadError ? (
+          <EmptyState
+            device={device}
+            pairing={pairing}
+            onPair={pair}
+            error={loadError || deviceError}
+          />
+        ) : loading ? (
+          <SkeletonGrid />
+        ) : view === "device" ? (
+          <Insights {...{ items, counts, newCount, go }} />
+        ) : view === "activity" ? (
+          <Activity deviceId={device.id} items={items} retry={setSaveItems} />
+        ) : view === "albums" ? (
+          <Albums
+            deviceId={device.id}
+            albums={albums}
+            open={(folder) => {
+              go("library");
+              setAlbum(folder);
+            }}
+          />
         ) : visibleItems.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center px-8 text-center">
-            <Images size={44} strokeWidth={1.3} className="mb-4 text-neutral-300 dark:text-neutral-600" />
-            <h3 className="text-[20px] font-bold tracking-tight">Nothing here</h3>
+            <Images
+              size={44}
+              strokeWidth={1.3}
+              className="mb-4 text-neutral-300 dark:text-neutral-600"
+            />
+            <h3 className="text-[20px] font-bold tracking-tight">
+              Nothing here
+            </h3>
             <p className="mt-1.5 max-w-sm text-[14.5px] text-neutral-500">
               {query
                 ? `No filenames match “${query}”.`
@@ -762,6 +1101,10 @@ export default function App() {
           role="region"
           aria-label="Selection actions"
         >
+          <Collections {...bookProps} selection={selectedItems} />
+          {selectedItems.length === 2 && (
+            <button onClick={() => setCompare(true)}>Compare</button>
+          )}
           <p className="text-[14.5px] font-semibold whitespace-nowrap tabular-nums">
             {selectedItems.length.toLocaleString()} selected
             <span className="ml-2 font-medium text-neutral-500 dark:text-neutral-400">
@@ -787,7 +1130,12 @@ export default function App() {
       )}
 
       {showOnboarding && (
-        <div className="fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-5 backdrop-blur-md" role="dialog" aria-modal="true" aria-label="Welcome to PhoneSync">
+        <div
+          className="fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-5 backdrop-blur-md"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Welcome to PhoneSync"
+        >
           <div className="glass rise-in w-full max-w-lg rounded-[32px] p-8">
             <h2 className="text-[26px] font-bold tracking-tight">
               Welcome to Phone<span className="text-[#0a84ff]">Sync</span>
@@ -797,17 +1145,33 @@ export default function App() {
             </p>
             <ol className="mt-6 space-y-4">
               {[
-                ["1", "Plug in your iPhone", "Use a USB cable, unlock the phone, tap Trust. Your whole library appears as a grid."],
-                ["2", "Browse and select", "Click any photo to preview. Select mode lets you tap, shift-click or drag to choose many."],
-                ["3", "Save your way", "Original HEIC, JPG, or both — into the folder and structure you choose. Or skip the cable: Wi-Fi Upload shows a QR code your iPhone scans to send photos."],
+                [
+                  "1",
+                  "Plug in your iPhone",
+                  "Install Apple Devices on Windows. Use a USB cable, unlock the phone, tap Trust. Your whole library appears as a grid.",
+                ],
+                [
+                  "2",
+                  "Browse and select",
+                  "Click any photo to preview. Select mode lets you tap, shift-click or drag to choose many.",
+                ],
+                [
+                  "3",
+                  "Save your way",
+                  "Check your save folder in Settings. For Wi-Fi Upload, allow local network access on a trusted private network and scan the QR code.",
+                ],
               ].map(([num, head, body]) => (
                 <li key={num} className="flex gap-3.5">
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#0a84ff] text-[14px] font-bold text-white shadow-[0_6px_18px_rgba(10,132,255,0.45)]">
                     {num}
                   </span>
                   <span>
-                    <span className="block text-[15px] font-semibold">{head}</span>
-                    <span className="block text-[13.5px] leading-relaxed text-neutral-500 dark:text-neutral-400">{body}</span>
+                    <span className="block text-[15px] font-semibold">
+                      {head}
+                    </span>
+                    <span className="block text-[13.5px] leading-relaxed text-neutral-500 dark:text-neutral-400">
+                      {body}
+                    </span>
                   </span>
                 </li>
               ))}
@@ -826,8 +1190,19 @@ export default function App() {
         </div>
       )}
 
-      {previewIndex !== null && device && (
+      {compare && device && (
+        <Compare
+          items={selectedItems}
+          deviceId={device.id}
+          close={() => setCompare(false)}
+        />
+      )}
+      {previewIndex !== null && device && !saveItems && (
         <Preview
+          books={books}
+          change={change}
+          imported={importedKeys}
+          remember={(id, data) => setMetadata((m) => ({ ...m, [id]: data }))}
           deviceId={device.id}
           items={visibleItems}
           index={previewIndex}
@@ -842,7 +1217,17 @@ export default function App() {
           deviceId={device.id}
           items={saveItems}
           onClose={() => setSaveItems(null)}
-          onDone={() => { exitSelection(); if (device) loadImportIndex(device.id); }}
+          onDone={(job) => {
+            exitSelection();
+            setReview(false);
+            if (device) {
+              loadImportIndex(device.id);
+              if (job.deleted) {
+                setPreviewIndex(null);
+                loadPhotos(device.id, true);
+              }
+            }
+          }}
         />
       )}
     </div>

@@ -52,7 +52,8 @@ class MockIOSProvider:
         now = datetime.now(timezone.utc).replace(microsecond=0)
         files: list[RawMediaFile] = []
         extensions = [".HEIC", ".JPG", ".PNG", ".HEIC", ".JPG"]
-        for index in range(240):
+        import os
+        for index in range(int(os.getenv("PHONESYNC_MOCK_COUNT", "240"))):
             modified = now - timedelta(hours=index * 7, minutes=index % 43)
             folder = f"/DCIM/{100 + (index // 80)}APPLE"
             stem = f"IMG_{9000 - index:04d}"
@@ -96,7 +97,7 @@ class MockIOSProvider:
     async def read_file(self, device_id: str, path: str) -> bytes:
         self._require(device_id)
         if "/Thumbnails/" in path:
-            raise FileNotFoundError(path)
+            return _mock_image(path, 400, 300)
         return _mock_image(path, 1200, 900)
 
     async def stream_file(

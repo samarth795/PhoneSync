@@ -18,7 +18,11 @@ function Segmented({ label, value, options, onChange }) {
   return (
     <div>
       <p className="mb-1.5 text-[13px] font-semibold">{label}</p>
-      <div className="flex rounded-full bg-black/[0.06] p-1 dark:bg-white/[0.09]" role="group" aria-label={label}>
+      <div
+        className="flex rounded-full bg-black/[0.06] p-1 dark:bg-white/[0.09]"
+        role="group"
+        aria-label={label}
+      >
         {options.map(([optionValue, optionLabel]) => (
           <button
             key={optionValue}
@@ -48,7 +52,9 @@ function describeValue(value) {
     return value
       .map((entry) =>
         typeof entry === "object"
-          ? [entry.name || entry.model || entry.id, entry.status].filter(Boolean).join(" · ")
+          ? [entry.name || entry.model || entry.id, entry.status]
+              .filter(Boolean)
+              .join(" · ")
           : String(entry),
       )
       .join(", ");
@@ -66,7 +72,11 @@ function describeFreeSpace(value) {
   if (value === null || value === undefined) return "—";
   if (typeof value === "number") return `${formatBytes(value)} free`;
   if (typeof value === "object") {
-    const bytes = value.free_bytes ?? value.free ?? value.available_bytes ?? value.available;
+    const bytes =
+      value.free_bytes ??
+      value.free ??
+      value.available_bytes ??
+      value.available;
     if (typeof bytes === "number") {
       const total = value.total_bytes ?? value.total;
       return total
@@ -123,7 +133,9 @@ function DiagnosticsPanel() {
       setTimeout(() => setCopied(false), 1800);
     } else {
       setShowLog(true);
-      setError("Copy failed — the log is shown below; select and copy it manually.");
+      setError(
+        "Copy failed — the log is shown below; select and copy it manually.",
+      );
     }
   };
 
@@ -142,7 +154,8 @@ function DiagnosticsPanel() {
     <div>
       {loading && !data ? (
         <p className="flex items-center gap-2 text-[14px] text-neutral-500">
-          <Loader2 size={16} className="animate-spin text-[#0a84ff]" /> Loading diagnostics…
+          <Loader2 size={16} className="animate-spin text-[#0a84ff]" /> Loading
+          diagnostics…
         </p>
       ) : error && !data ? (
         <p role="alert" className="text-[13.5px] font-medium text-red-500">
@@ -152,14 +165,22 @@ function DiagnosticsPanel() {
         <>
           <dl className="space-y-2.5 text-[14px]">
             {rows.map(([label, value]) => (
-              <div key={label} className="flex items-start justify-between gap-4">
-                <dt className="shrink-0 text-neutral-500 dark:text-neutral-400">{label}</dt>
+              <div
+                key={label}
+                className="flex items-start justify-between gap-4"
+              >
+                <dt className="shrink-0 text-neutral-500 dark:text-neutral-400">
+                  {label}
+                </dt>
                 <dd className="text-right font-medium break-words">{value}</dd>
               </div>
             ))}
           </dl>
           {error && (
-            <p role="alert" className="mt-3 text-[13px] font-medium text-amber-600 dark:text-amber-400">
+            <p
+              role="alert"
+              className="mt-3 text-[13px] font-medium text-amber-600 dark:text-amber-400"
+            >
               {error}
             </p>
           )}
@@ -182,7 +203,8 @@ function DiagnosticsPanel() {
               disabled={loading}
               className="glass-chip flex items-center gap-1.5 rounded-full px-4 py-2 text-[13.5px] font-semibold disabled:opacity-50"
             >
-              <RefreshCw size={15} className={loading ? "animate-spin" : ""} /> Refresh
+              <RefreshCw size={15} className={loading ? "animate-spin" : ""} />{" "}
+              Refresh
             </button>
             {Array.isArray(data.log_tail) && data.log_tail.length > 0 && (
               <button
@@ -206,11 +228,17 @@ function DiagnosticsPanel() {
   );
 }
 
-export default function SettingsPage({ theme, setTheme, tileSize, setTileSize }) {
+export default function SettingsPage({
+  shutdown,
+  theme,
+  setTheme,
+  tileSize,
+  setTileSize,
+}) {
   const [settings, setSettings] = useState(null);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState(null);
-
+  const [search, find] = useState("");
   useEffect(() => {
     api("/api/settings")
       .then((s) => {
@@ -223,6 +251,7 @@ export default function SettingsPage({ theme, setTheme, tileSize, setTileSize })
   }, []);
 
   const update = async (patch) => {
+    setError(null);
     setSettings((prev) => ({ ...prev, ...patch }));
     try {
       const next = await api("/api/settings", {
@@ -234,6 +263,7 @@ export default function SettingsPage({ theme, setTheme, tileSize, setTileSize })
       setSaved(true);
       setTimeout(() => setSaved(false), 1500);
     } catch (err) {
+      setSettings(settings);
       setError(err.message);
     }
   };
@@ -250,7 +280,8 @@ export default function SettingsPage({ theme, setTheme, tileSize, setTileSize })
   if (!settings) {
     return (
       <div className="flex flex-1 items-center justify-center gap-2 text-neutral-500">
-        <Loader2 className="animate-spin text-[#0a84ff]" size={20} /> Loading settings…
+        <Loader2 className="animate-spin text-[#0a84ff]" size={20} /> Loading
+        settings…
       </div>
     );
   }
@@ -258,61 +289,140 @@ export default function SettingsPage({ theme, setTheme, tileSize, setTileSize })
   return (
     <div className="nice-scroll min-h-0 flex-1 overflow-y-auto p-6">
       <div className="mx-auto max-w-2xl space-y-6">
-        <section className="glass rise-in rounded-[28px] p-7">
+        <input
+          type="search"
+          className="settings-search"
+          aria-label="Search settings"
+          placeholder="Search settings"
+          value={search}
+          onChange={(e) => find(e.target.value)}
+        />
+        {error && (
+          <p
+            role="alert"
+            className="mt-3 text-[13.5px] font-medium text-red-500"
+          >
+            {error}
+          </p>
+        )}
+
+        <section
+          className="glass rounded-[28px] p-7"
+          hidden={
+            !"turn off automatically when i close phonesync shutdown idle".includes(
+              search.trim().toLowerCase(),
+            )
+          }
+        >
+          <h3 className="text-lg font-bold">Shutdown</h3>
+          <label className="mt-4 flex items-center gap-3 font-semibold">
+            <input
+              type="checkbox"
+              className="size-5 shrink-0"
+              checked={settings.auto_shutdown}
+              onChange={(e) => update({ auto_shutdown: e.target.checked })}
+            />
+            Turn off automatically when I close PhoneSync
+          </label>
+          <p className="mt-2 mb-4 text-sm">
+            PhoneSync stops about two minutes after the last desktop tab closes.
+            An active Wi-Fi session or transfer keeps it running. If you disable
+            this, use Turn off PhoneSync to stop the server.
+          </p>
+          <button className="power" onClick={shutdown}>
+            Turn off PhoneSync
+          </button>
+        </section>
+        <section
+          hidden={
+            !"saving defaults destination folder path format jpg original live photo skip template".includes(
+              search.trim().toLowerCase(),
+            )
+          }
+          className="glass rise-in rounded-[28px] p-7"
+        >
           <div className="flex items-center justify-between">
-            <h3 className="text-[18px] font-bold tracking-tight">Saving defaults</h3>
+            <h3 className="text-[18px] font-bold tracking-tight">
+              Saving defaults
+            </h3>
             {saved && (
               <span className="flex items-center gap-1 text-[13px] font-semibold text-emerald-500">
                 <CheckCircle2 size={15} /> Saved
               </span>
             )}
           </div>
-          {error && <p role="alert" className="mt-3 text-[13.5px] font-medium text-red-500">{error}</p>}
-
-          <label htmlFor="settings-destination" className="mt-5 mb-1.5 block text-[13px] font-semibold">
+          <label
+            htmlFor="settings-destination"
+            className="mt-5 mb-1.5 block text-[13px] font-semibold"
+          >
             Default save folder
           </label>
           <div className="flex gap-2">
             <input
               id="settings-destination"
+              title={settings.destination}
               value={settings.destination}
-              onChange={(e) => setSettings({ ...settings, destination: e.target.value })}
+              onChange={(e) =>
+                setSettings({ ...settings, destination: e.target.value })
+              }
               onBlur={(e) => update({ destination: e.target.value.trim() })}
               className="min-w-0 flex-1 rounded-[14px] border border-black/10 bg-white/60 px-3.5 py-2.5 text-[14px] outline-none focus:ring-2 focus:ring-[#0a84ff]/60 dark:border-white/15 dark:bg-white/[0.07]"
             />
-            <button type="button" onClick={browse} className="glass-chip flex items-center gap-1.5 rounded-[14px] px-4 text-[13.5px] font-semibold">
-              <FolderOpen size={16} /> Browse
+            <button
+              type="button"
+              onClick={browse}
+              className="glass-chip flex items-center gap-1.5 rounded-[14px] px-4 text-[13.5px] font-semibold"
+            >
+              <FolderOpen size={16} /> Change folder
             </button>
           </div>
 
+          <p className="path">{settings.destination}</p>
           <div className="mt-6 grid gap-5 sm:grid-cols-2">
             <Segmented
               label="Folder structure"
               value={settings.structure}
-              options={[["flat", "One folder"], ["year_month", "Year / Month"]]}
+              options={[
+                ["flat", "One folder"],
+                ["year_month", "Year / Month"],
+              ]}
               onChange={(v) => update({ structure: v })}
             />
             <Segmented
               label="Photo format"
               value={settings.format}
-              options={[["original", "Original"], ["jpg", "JPG"], ["both", "Both"]]}
+              options={[
+                ["original", "Original"],
+                ["jpg", "JPG"],
+                ["both", "Both"],
+              ]}
               onChange={(v) => update({ format: v })}
             />
             <Segmented
               label="Live Photos"
               value={settings.live_photo}
-              options={[["both", "Still + video"], ["still", "Still"], ["video", "Video"]]}
+              options={[
+                ["both", "Still + video"],
+                ["still", "Still"],
+                ["video", "Video"],
+              ]}
               onChange={(v) => update({ live_photo: v })}
             />
             <div>
-              <p className="mb-1.5 text-[13px] font-semibold">Skip already-saved</p>
+              <p className="mb-1.5 text-[13px] font-semibold">
+                Skip already-saved
+              </p>
               <button
                 type="button"
                 role="switch"
                 aria-checked={settings.skip_existing}
-                onClick={() => update({ skip_existing: !settings.skip_existing })}
+                onClick={() =>
+                  update({ skip_existing: !settings.skip_existing })
+                }
                 className={`relative h-8 w-14 rounded-full transition focus-visible:ring-2 focus-visible:ring-[#0a84ff] ${
-                  settings.skip_existing ? "bg-[#30d158]" : "bg-neutral-300 dark:bg-neutral-600"
+                  settings.skip_existing
+                    ? "bg-[#30d158]"
+                    : "bg-neutral-300 dark:bg-neutral-600"
                 }`}
               >
                 <span
@@ -328,20 +438,34 @@ export default function SettingsPage({ theme, setTheme, tileSize, setTileSize })
           </div>
         </section>
 
-        <section className="glass rise-in rounded-[28px] p-7">
+        <section
+          hidden={
+            !"appearance dark light auto theme thumbnail".includes(
+              search.trim().toLowerCase(),
+            )
+          }
+          className="glass rise-in rounded-[28px] p-7"
+        >
           <h3 className="text-[18px] font-bold tracking-tight">Appearance</h3>
           <div className="mt-4">
             <Segmented
               label="Theme"
               value={theme}
-              options={[["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]]}
+              options={[
+                ["auto", "Auto"],
+                ["light", "Light"],
+                ["dark", "Dark"],
+              ]}
               onChange={(v) => {
                 setTheme(v);
                 update({ theme: v });
               }}
             />
           </div>
-          <label htmlFor="settings-thumb-size" className="mt-6 mb-1.5 block text-[13px] font-semibold">
+          <label
+            htmlFor="settings-thumb-size"
+            className="mt-6 mb-1.5 block text-[13px] font-semibold"
+          >
             Thumbnail size · {tileSize}px
           </label>
           <input
@@ -352,13 +476,22 @@ export default function SettingsPage({ theme, setTheme, tileSize, setTileSize })
             step="8"
             value={tileSize}
             onChange={(e) => setTileSize(Number(e.target.value))}
-            onMouseUp={(e) => update({ thumbnail_size: Number(e.target.value) })}
-            onTouchEnd={(e) => update({ thumbnail_size: Number(e.target.value) })}
+            onMouseUp={(e) =>
+              update({ thumbnail_size: Number(e.target.value) })
+            }
+            onTouchEnd={(e) =>
+              update({ thumbnail_size: Number(e.target.value) })
+            }
             className="w-full accent-[#0a84ff]"
           />
         </section>
 
-        <section className="glass rise-in rounded-[28px] p-7">
+        <section
+          hidden={
+            !"diagnostics log support".includes(search.trim().toLowerCase())
+          }
+          className="glass rise-in rounded-[28px] p-7"
+        >
           <h3 className="flex items-center gap-2 text-[18px] font-bold tracking-tight">
             <Activity size={20} className="text-[#0a84ff]" /> Diagnostics
           </h3>
@@ -366,12 +499,22 @@ export default function SettingsPage({ theme, setTheme, tileSize, setTileSize })
             For troubleshooting — copy the log and paste it wherever you are
             asking for help. It stays on this computer until you share it.
           </p>
-          <Collapsible title="Show diagnostics" hint="Version, device, library and recent log">
+          <Collapsible
+            title="Show diagnostics"
+            hint="Version, device, library and recent log"
+          >
             <DiagnosticsPanel />
           </Collapsible>
         </section>
 
-        <section className="glass rise-in rounded-[28px] p-7">
+        <section
+          hidden={
+            !"about version updates coffee".includes(
+              search.trim().toLowerCase(),
+            )
+          }
+          className="glass rise-in rounded-[28px] p-7"
+        >
           <h3 className="flex items-center gap-2 text-[18px] font-bold tracking-tight">
             <Info size={20} className="text-[#0a84ff]" /> About
           </h3>
@@ -379,15 +522,17 @@ export default function SettingsPage({ theme, setTheme, tileSize, setTileSize })
             <div className="flex items-center justify-between gap-4">
               <dt className="text-neutral-500 dark:text-neutral-400">App</dt>
               <dd className="font-semibold">
-                Phone<span className="text-[#0a84ff]">Sync</span> v1.0.0
+                Phone<span className="text-[#0a84ff]">Sync</span> v1.1.0
               </dd>
             </div>
             <div className="flex items-center justify-between gap-4">
-              <dt className="text-neutral-500 dark:text-neutral-400">Developer</dt>
-              <dd className="font-semibold">Samarth Kapadia</dd>
+              <dt className="text-neutral-500 dark:text-neutral-400">Credit</dt>
+              <dd className="font-semibold">Developed by Samarth Kapadia</dd>
             </div>
             <div className="flex items-center justify-between gap-4">
-              <dt className="text-neutral-500 dark:text-neutral-400">Website</dt>
+              <dt className="text-neutral-500 dark:text-neutral-400">
+                Website
+              </dt>
               <dd>
                 <a
                   href="https://getphonesync.pages.dev"
@@ -408,7 +553,10 @@ export default function SettingsPage({ theme, setTheme, tileSize, setTileSize })
           <CoffeeButton className="mt-4" />
         </section>
 
-        <section className="glass rise-in rounded-[28px] p-7">
+        <section
+          hidden={!"keyboard shortcuts".includes(search.trim().toLowerCase())}
+          className="glass rise-in rounded-[28px] p-7"
+        >
           <h3 className="flex items-center gap-2 text-[18px] font-bold tracking-tight">
             <Keyboard size={20} className="text-[#0a84ff]" /> Keyboard shortcuts
           </h3>
@@ -421,20 +569,25 @@ export default function SettingsPage({ theme, setTheme, tileSize, setTileSize })
               ["Shift + click", "Select a range"],
               ["?", "This help (opens Settings)"],
             ].map(([keys, what]) => (
-              <div key={keys} className="flex items-center justify-between gap-4">
+              <div
+                key={keys}
+                className="flex items-center justify-between gap-4"
+              >
                 <dt>
                   <kbd className="rounded-[8px] bg-black/[0.06] px-2 py-1 font-mono text-[12.5px] font-semibold dark:bg-white/[0.1]">
                     {keys}
                   </kbd>
                 </dt>
-                <dd className="text-right text-neutral-500 dark:text-neutral-400">{what}</dd>
+                <dd className="text-right text-neutral-500 dark:text-neutral-400">
+                  {what}
+                </dd>
               </div>
             ))}
           </dl>
           <p className="mt-6 text-[13.5px] leading-relaxed text-neutral-500 dark:text-neutral-400">
-            Android support is planned behind the same interface; today PhoneSync is
-            iPhone-first. “Delete from iPhone after saving” is never remembered — it
-            must be chosen explicitly on every save.
+            Android support is planned behind the same interface; today
+            PhoneSync is iPhone-first. “Delete from iPhone after saving” is
+            never remembered — it must be chosen explicitly on every save.
           </p>
         </section>
       </div>

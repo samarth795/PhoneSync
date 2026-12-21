@@ -198,3 +198,36 @@ def test_settings_round_trip_and_photo_info(tmp_path: Path) -> None:
     assert info.status_code == 200, info.text
     assert info.json()["width"] == 1200
     assert info.json()["has_location"] is False
+
+
+def test_reconnect_after_stale_session(tmp_path):
+    previous = _create_session(tmp_path)
+    for _ in range(12):
+        lan_client.get("/api/upload/session-info", params={"token": "wrong"})
+    fresh = _create_session(tmp_path)
+    assert lan_client.get("/api/upload/session-info", params={"token": previous["token"]}).status_code == 401
+    response = lan_client.get("/api/upload/session-info", params={"token": fresh["short_code"]})
+    assert response.status_code == 200
+    assert client.get("/api/upload-session").json()["phone_active"]
+
+
+def test_reconnect_wrong_guesses_only(tmp_path):
+    def check(value):
+        return lan_client.get("/api/upload/session-info", headers={"X-Upload-Token": value}).status_code
+
+    assert check("missing") == 401
+    assert not upload_manager._failures
+    retired = _create_session(tmp_path)
+    upload_manager._session.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    assert check(retired["token"]) == check("guess") == 401
+    assert not upload_manager._failures
+    current = _create_session(tmp_path)
+    for _ in range(12):
+        assert check(retired["token"]) == 401
+    assert not upload_manager._failures
+    for key in ("short_code", "token"):
+        for _ in range(10):
+            assert check("wrong") == 401
+        assert check("wrong") == 429
+        assert check(current[key]) == 200
+        assert not upload_manager._lockouts and not upload_manager._failures

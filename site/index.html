@@ -4,8 +4,12 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>PhoneSync — Your iPhone photos, on your computer</title>
+<link rel="canonical" href="https://getphonesync.pages.dev/" />
+<meta property="og:title" content="PhoneSync · Local iPhone transfers for Windows and Mac" />
+<meta property="og:url" content="https://getphonesync.pages.dev/" />
+<meta property="og:type" content="website" />
 <meta name="description" content="Browse your whole iPhone photo library on Windows or Mac over USB, save in Original/JPG/Both, or send photos over Wi-Fi with a QR code. Local-first: photos never leave your devices." />
-<link rel="icon" type="image/png" href="icon.svg" />
+<link rel="icon" type="image/svg+xml" href="icon.svg" />
 <script>
   (function () {
     try {
@@ -226,6 +230,7 @@
   }
   .unsigned svg{width:19px;height:19px;flex:none;margin-top:1px;color:var(--accent)}
   .unsigned b{color:var(--text)}
+:focus-visible{outline:3px solid #1686ee;outline-offset:5px}.hero{box-shadow:0 16px 48px #15396614}.hero .sub{max-width:60ch}.cta .dl{min-height:70px}.hero .unsigned{max-width:62ch;margin-inline:auto}.hero .grad{background-image:linear-gradient(105deg,#125dbf,#5741bc)}html[data-theme=dark] .hero .grad{background-image:linear-gradient(105deg,#80ccff,#ccadff)}@media(max-width:540px){.hero h1{font-size:clamp(30px,8.6vw,45px)}.cta .dl{width:100%}.hero .unsigned{font-size:14px}}
 </style>
 <style>
   /* ---------- browser frame / screenshots ---------- */
@@ -447,6 +452,7 @@
     .glass,nav,.dl-mac,.amt,.chip,.frame{-webkit-backdrop-filter:none;backdrop-filter:none}
     .aurora{display:none}
   }
+:focus-visible{outline:3px solid #1686ee;outline-offset:5px}.hero{box-shadow:0 16px 48px #15396614}.hero .sub{max-width:60ch}.cta .dl{min-height:70px}.hero .unsigned{max-width:62ch;margin-inline:auto}.hero .grad{background-image:linear-gradient(105deg,#125dbf,#5741bc)}html[data-theme=dark] .hero .grad{background-image:linear-gradient(105deg,#80ccff,#ccadff)}@media(max-width:540px){.hero h1{font-size:clamp(30px,8.6vw,45px)}.cta .dl{width:100%}.hero .unsigned{font-size:14px}}
 </style>
 </head>
 <body>
@@ -477,28 +483,28 @@
   <header class="hero glass">
     <img class="app-icon" src="icon.svg" alt="PhoneSync app icon" width="112" height="112" />
     <div><span class="eyebrow"><span class="dot" aria-hidden="true"></span>Local-first · No cloud · No account</span></div>
-    <h1>Your iPhone photos,<br />on <span class="grad">your computer</span>.</h1>
+    <h1>Your photos, home<br />on <span class="grad">your computer</span>.</h1>
     <p class="sub">Browse your whole library — even <strong>14,000+ photos</strong> — over USB, save in
       Original, JPG or Both, or send photos over Wi-Fi by scanning a QR code.
-      Local-first: nothing is uploaded, no account, no cloud.</p>
+      Your photos stay on your devices. No account or cloud upload.</p>
 
     <div class="cta" id="download">
       <a class="dl dl-win" href="/download/PhoneSync-Setup.exe" download>
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.6 10.6 4.5v6.9H3zM12 4.3 21 3v8.4h-9zM3 12.6h7.6v6.9L3 18.4zM12 12.6h9V21l-9-1.3z"/></svg>
-        <span class="t"><b>Download for Windows</b><span>Windows 10/11 · 52 MB</span></span>
+        <span class="t"><b>Download for Windows</b><span>Windows 10/11</span></span>
       </a>
       <a class="dl dl-mac" href="/download/PhoneSync.dmg?v=1.0.1" download>
         <svg viewBox="0 0 384 512" fill="currentColor" aria-hidden="true"><path d="M318.7 268.7c-.2-36.7 16.4-64.4 50-84.8-18.8-26.9-47.2-41.7-84.7-44.6-35.5-2.8-74.3 20.7-88.5 20.7-15 0-49.4-19.7-76.4-19.7C63.3 141.2 4 184.8 4 273.5q0 39.3 14.4 81.2c12.8 36.7 59 126.7 107.2 125.2 25.2-.6 43-17.9 75.8-17.9 31.8 0 48.3 17.9 76.4 17.9 48.6-.7 90.4-82.5 102.6-119.3-65.2-30.7-61.7-90-61.7-91.9zm-56.6-164.2c27.3-32.4 24.8-61.9 24-72.5-24.1 1.4-52 16.4-67.9 34.9-17.5 19.8-27.8 44.3-25.6 71.9 26.1 2 49.9-11.4 69.5-34.3z"/></svg>
-        <span class="t"><b>Download for Mac</b><span>macOS Apple Silicon · 59 MB</span></span>
+        <span class="t"><b>Download for Mac</b><span>macOS Apple Silicon</span></span>
       </a>
     </div>
-    <p class="portable">PhoneSync v1.0.0 · Free · Portable versions:
+    <p class="portable">Free · Portable versions
       <a href="/download/PhoneSync-Windows.zip">Windows zip</a> ·
       <a href="/download/PhoneSync-macOS.zip?v=1.0.1">Mac zip</a></p>
     <p class="unsigned">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4.5 5.8v5.4c0 4.6 3.2 7.9 7.5 9.8 4.3-1.9 7.5-5.2 7.5-9.8V5.8Z"/><path d="m9 11.6 2.2 2.2L15.4 9.6"/></svg>
-      <span><b>One honest note:</b> early builds are unsigned, so a one-time first-open warning is expected
-      (Windows: More info → Run anyway · Mac: right-click → Open).</span>
+      <span><b>First open</b> early builds are unsigned, so a one-time first-open warning is expected
+      (Windows SmartScreen: More info → Run anyway · Mac: right-click → Open).</span>
     </p>
 
     <div class="frame-wrap reveal">
@@ -672,11 +678,11 @@
       <div class="cta">
         <a class="dl dl-win" href="/download/PhoneSync-Setup.exe" download>
           <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.6 10.6 4.5v6.9H3zM12 4.3 21 3v8.4h-9zM3 12.6h7.6v6.9L3 18.4zM12 12.6h9V21l-9-1.3z"/></svg>
-          <span class="t"><b>Download for Windows</b><span>Windows 10/11 · 52 MB</span></span>
+          <span class="t"><b>Download for Windows</b><span>Windows 10/11</span></span>
         </a>
         <a class="dl dl-mac" href="/download/PhoneSync.dmg?v=1.0.1" download>
           <svg viewBox="0 0 384 512" fill="currentColor" aria-hidden="true"><path d="M318.7 268.7c-.2-36.7 16.4-64.4 50-84.8-18.8-26.9-47.2-41.7-84.7-44.6-35.5-2.8-74.3 20.7-88.5 20.7-15 0-49.4-19.7-76.4-19.7C63.3 141.2 4 184.8 4 273.5q0 39.3 14.4 81.2c12.8 36.7 59 126.7 107.2 125.2 25.2-.6 43-17.9 75.8-17.9 31.8 0 48.3 17.9 76.4 17.9 48.6-.7 90.4-82.5 102.6-119.3-65.2-30.7-61.7-90-61.7-91.9zm-56.6-164.2c27.3-32.4 24.8-61.9 24-72.5-24.1 1.4-52 16.4-67.9 34.9-17.5 19.8-27.8 44.3-25.6 71.9 26.1 2 49.9-11.4 69.5-34.3z"/></svg>
-          <span class="t"><b>Download for Mac</b><span>macOS Apple Silicon · 59 MB</span></span>
+          <span class="t"><b>Download for Mac</b><span>macOS Apple Silicon</span></span>
         </a>
       </div>
       <p class="portable">Portable versions:

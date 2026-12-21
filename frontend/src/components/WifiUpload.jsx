@@ -36,7 +36,11 @@ const VALID = {
 };
 const LABELS = {
   format: { original: "Original", jpg: "JPG", both: "Original + JPG" },
-  size: { original: "Original size", large: "Large (2048px)", medium: "Medium (1024px)" },
+  size: {
+    original: "Original size",
+    large: "Large (2048px)",
+    medium: "Medium (1024px)",
+  },
   structure: { flat: "One folder", year_month: "Year / Month folders" },
   naming: { keep: "Keep name", datetime: "Date-time name" },
 };
@@ -59,7 +63,14 @@ function loadOptions() {
   }
 }
 
-function Segmented({ label, value, onChange, options, disabled = false, hint }) {
+function Segmented({
+  label,
+  value,
+  onChange,
+  options,
+  disabled = false,
+  hint,
+}) {
   return (
     <div className={disabled ? "opacity-50" : ""}>
       <p className="mb-1.5 text-[13px] font-semibold text-neutral-700 dark:text-neutral-200">
@@ -112,6 +123,7 @@ function useCountdown(expiresAt) {
 }
 
 export default function WifiUpload() {
+  const [feedback, notify] = useState("");
   const [destination, setDestination] = useState("");
   const [recentDestinations, setRecentDestinations] = useState([]);
   const [options, setOptions] = useState(loadOptions);
@@ -143,7 +155,9 @@ export default function WifiUpload() {
         const recents = Array.isArray(s.recent_destinations)
           ? s.recent_destinations
               .map((entry) =>
-                typeof entry === "string" ? entry : entry?.path || entry?.destination,
+                typeof entry === "string"
+                  ? entry
+                  : entry?.path || entry?.destination,
               )
               .filter(Boolean)
           : [];
@@ -166,7 +180,8 @@ export default function WifiUpload() {
       const next = sanitizeOptions({ ...prev, ...sessionOptions });
       return JSON.stringify(next) === JSON.stringify(prev) ? prev : next;
     });
-    const sessionTemplate = sessionOptions.template || sessionOptions.filename_template;
+    const sessionTemplate =
+      sessionOptions.template || sessionOptions.filename_template;
     if (sessionTemplate) setTemplate(sessionTemplate);
   }, [session?.active, session?.options]);
 
@@ -201,6 +216,7 @@ export default function WifiUpload() {
 
   const start = async () => {
     setBusy(true);
+    notify("");
     setError(null);
     try {
       const s = await api("/api/upload-session", {
@@ -254,19 +270,28 @@ export default function WifiUpload() {
     }
   };
 
+  const folder = session?.active ? session.destination : destination;
   const browse = async () => {
+    notify("");
+    setError(null);
     try {
       const result = await api("/api/pick-folder", { method: "POST" });
-      if (result.path) setDestination(result.path);
-    } catch {
-      /* typed path still works */
+      if (result.path) {
+        setDestination(result.path);
+        notify("Folder selected. Start sharing to remember it.");
+      }
+    } catch (err) {
+      setError(err.message);
     }
   };
 
   const openFolder = async () => {
-    const path = session?.destination || destination.trim();
+    notify("");
+    const path = folder?.trim();
     if (!path) {
-      setError("Choose a destination folder first, then Open folder will show it.");
+      setError(
+        "Choose a destination folder first, then Open folder will show it.",
+      );
       return;
     }
     setError(null);
@@ -276,6 +301,7 @@ export default function WifiUpload() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ path }),
       });
+      notify("Folder opened.");
     } catch (err) {
       setError(err.message);
     }
@@ -323,21 +349,30 @@ export default function WifiUpload() {
               <Wifi size={24} />
             </div>
             <div>
-              <h3 className="text-[20px] font-bold tracking-tight">Wi-Fi Upload</h3>
+              <h3 className="text-[20px] font-bold tracking-tight">
+                Wi-Fi Upload
+              </h3>
               <p className="text-[13.5px] text-neutral-500 dark:text-neutral-400">
                 No cable — send photos from your iPhone over your Wi-Fi.
               </p>
             </div>
           </div>
 
-          <label htmlFor="wifi-destination" className="mt-6 mb-1.5 block text-[13px] font-semibold">
+          <label
+            htmlFor="wifi-destination"
+            className="mt-6 mb-1.5 block text-[13px] font-semibold"
+          >
             Save received photos to
           </label>
-          <div className="flex gap-2">
+          <div className="folder-actions">
             <input
               id="wifi-destination"
-              value={destination}
-              onChange={(e) => setDestination(e.target.value)}
+              title={folder}
+              value={folder || ""}
+              onChange={(e) => {
+                notify("");
+                setDestination(e.target.value);
+              }}
               disabled={session?.active}
               className="min-w-0 flex-1 rounded-[14px] border border-black/10 bg-white/60 px-3.5 py-2.5 text-[14px] outline-none focus:ring-2 focus:ring-[#0a84ff]/60 disabled:opacity-60 dark:border-white/15 dark:bg-white/[0.07]"
             />
@@ -347,7 +382,7 @@ export default function WifiUpload() {
               disabled={session?.active}
               className="glass-chip flex items-center gap-1.5 rounded-[14px] px-4 text-[13.5px] font-semibold disabled:opacity-50"
             >
-              <FolderOpen size={16} /> Browse
+              <FolderOpen size={16} /> Change folder
             </button>
             <button
               type="button"
@@ -358,15 +393,40 @@ export default function WifiUpload() {
             </button>
           </div>
 
+          <p className="path font-semibold" title={folder}>
+            {folder}
+          </p>
+          {session?.active && (
+            <small>End this session to change the folder.</small>
+          )}
+          <p role="status" className="text-sm">
+            {feedback}
+          </p>
+          {error && (
+            <p
+              role="alert"
+              className="mt-4 rounded-[14px] bg-red-500/12 px-4 py-3 text-[13.5px] font-medium text-red-600 dark:text-red-400"
+            >
+              {error}
+            </p>
+          )}
+
           {recentDestinations.length > 0 && (
             <div className="mt-2.5 flex items-center gap-2">
-              <label htmlFor="wifi-recent-destinations" className="shrink-0 text-[12.5px] font-medium text-neutral-500 dark:text-neutral-400">
+              <label
+                htmlFor="wifi-recent-destinations"
+                className="shrink-0 text-[12.5px] font-medium text-neutral-500 dark:text-neutral-400"
+              >
                 Recent folders
               </label>
               <select
                 id="wifi-recent-destinations"
-                value={recentDestinations.includes(destination) ? destination : ""}
-                onChange={(e) => e.target.value && setDestination(e.target.value)}
+                value={
+                  recentDestinations.includes(destination) ? destination : ""
+                }
+                onChange={(e) =>
+                  e.target.value && setDestination(e.target.value)
+                }
                 disabled={session?.active}
                 className="min-w-0 flex-1 truncate rounded-full bg-black/[0.05] px-3 py-1.5 text-[13px] font-medium outline-none focus:ring-2 focus:ring-[#0a84ff] disabled:opacity-50 dark:bg-white/[0.09] dark:[&>option]:text-black"
               >
@@ -447,7 +507,9 @@ export default function WifiUpload() {
                   ? `Filenames: ${template.trim()}`
                   : "Filename template"
               }
-              defaultOpen={Boolean(template.trim() && template.trim() !== DEFAULT_TEMPLATE)}
+              defaultOpen={Boolean(
+                template.trim() && template.trim() !== DEFAULT_TEMPLATE,
+              )}
             >
               <TemplateField
                 value={template}
@@ -464,7 +526,10 @@ export default function WifiUpload() {
           </div>
 
           {session?.active && (
-            <p className="mt-5 rounded-[14px] bg-[#0a84ff]/10 px-4 py-3 text-[13.5px] font-medium text-neutral-700 dark:text-neutral-200" aria-live="polite">
+            <p
+              className="mt-5 rounded-[14px] bg-[#0a84ff]/10 px-4 py-3 text-[13.5px] font-medium text-neutral-700 dark:text-neutral-200"
+              aria-live="polite"
+            >
               This session saves as: <strong>{summaryParts.join(" · ")}</strong>
               {(session.destination || destination) && (
                 <>
@@ -478,15 +543,12 @@ export default function WifiUpload() {
           )}
 
           {session?.warning && (
-            <p role="alert" className="mt-4 flex items-start gap-2 rounded-[14px] bg-amber-500/12 px-4 py-3 text-[13.5px] font-medium text-amber-700 dark:text-amber-300">
+            <p
+              role="alert"
+              className="mt-4 flex items-start gap-2 rounded-[14px] bg-amber-500/12 px-4 py-3 text-[13.5px] font-medium text-amber-700 dark:text-amber-300"
+            >
               <AlertTriangle size={16} className="mt-0.5 shrink-0" />
               {session.warning}
-            </p>
-          )}
-
-          {error && (
-            <p role="alert" className="mt-4 rounded-[14px] bg-red-500/12 px-4 py-3 text-[13.5px] font-medium text-red-600 dark:text-red-400">
-              {error}
             </p>
           )}
 
@@ -497,7 +559,11 @@ export default function WifiUpload() {
               disabled={busy}
               className="spring mt-6 flex w-full items-center justify-center gap-2 rounded-full bg-[#0a84ff] py-3.5 text-[16px] font-semibold text-white shadow-[0_12px_32px_rgba(10,132,255,0.45)] hover:bg-[#0077ed] focus-visible:ring-2 focus-visible:ring-[#0a84ff] disabled:opacity-60"
             >
-              {busy ? <Loader2 size={18} className="animate-spin" /> : <Wifi size={18} />}
+              {busy ? (
+                <Loader2 size={18} className="animate-spin" />
+              ) : (
+                <Wifi size={18} />
+              )}
               Start upload session
             </button>
           ) : (
@@ -513,19 +579,26 @@ export default function WifiUpload() {
 
           <ul className="mt-6 space-y-2.5 text-[13.5px] leading-relaxed text-neutral-500 dark:text-neutral-400">
             <li className="flex gap-2">
-              <ShieldCheck size={16} className="mt-0.5 shrink-0 text-emerald-500" />
-              Only someone with this QR code or 6-digit code can upload, and only for
-              30 minutes. Your photo library is never exposed to the network.
+              <ShieldCheck
+                size={16}
+                className="mt-0.5 shrink-0 text-emerald-500"
+              />
+              Only someone with this QR code or 6-digit code can upload, and
+              only for 30 minutes. Your photo library is never exposed to the
+              network.
             </li>
             <li className="flex gap-2">
-              <Smartphone size={16} className="mt-0.5 shrink-0 text-[#0a84ff]" />
-              iPhone and computer must be on the same Wi-Fi. Keep the phone awake
-              while sending.
+              <Smartphone
+                size={16}
+                className="mt-0.5 shrink-0 text-[#0a84ff]"
+              />
+              iPhone and computer must be on the same Wi-Fi. Keep the phone
+              awake while sending.
             </li>
             <li className="pl-6">
-              First time, macOS may ask to allow incoming connections — click Allow.
-              On Windows, allow PhoneSync/Python on <strong>private</strong> networks
-              in the firewall prompt.
+              First time, macOS may ask to allow incoming connections — click
+              Allow. On Windows, allow PhoneSync/Python on{" "}
+              <strong>private</strong> networks in the firewall prompt.
             </li>
           </ul>
         </section>
@@ -533,10 +606,16 @@ export default function WifiUpload() {
         <section className="glass rise-in flex flex-col items-center rounded-[28px] p-7 text-center">
           {session?.active ? (
             <>
-              <p className="text-[15px] font-semibold">Scan with your iPhone camera</p>
+              <p className="text-[15px] font-semibold">
+                Scan with your iPhone camera
+              </p>
               <div className="mt-4 rounded-[24px] bg-white p-3 shadow-[0_16px_44px_rgba(0,0,0,0.22)]">
                 {qr ? (
-                  <img src={qr} alt="QR code to open the Wi-Fi upload page" className="h-60 w-60" />
+                  <img
+                    src={qr}
+                    alt="QR code to open the Wi-Fi upload page"
+                    className="h-60 w-60"
+                  />
                 ) : (
                   <div className="skeleton h-60 w-60 rounded-[16px]" />
                 )}
@@ -550,7 +629,14 @@ export default function WifiUpload() {
                 className="glass-chip mt-1.5 flex max-w-full items-center gap-2 rounded-full px-4 py-2 text-[13px] font-semibold"
               >
                 <span className="truncate">{session.url}</span>
-                {copied ? <CheckCircle2 size={15} className="shrink-0 text-emerald-500" /> : <Copy size={15} className="shrink-0" />}
+                {copied ? (
+                  <CheckCircle2
+                    size={15}
+                    className="shrink-0 text-emerald-500"
+                  />
+                ) : (
+                  <Copy size={15} className="shrink-0" />
+                )}
               </button>
               <p className="mt-4 text-[14px]">
                 Manual code:{" "}
@@ -558,7 +644,10 @@ export default function WifiUpload() {
                   {session.short_code}
                 </span>
               </p>
-              <p className="mt-3 text-[13px] font-medium text-neutral-500 tabular-nums" aria-live="polite">
+              <p
+                className="mt-3 text-[13px] font-medium text-neutral-500 tabular-nums"
+                aria-live="polite"
+              >
                 Expires in {countdown}
               </p>
             </>
@@ -568,7 +657,8 @@ export default function WifiUpload() {
                 <Wifi size={42} strokeWidth={1.4} className="text-[#0a84ff]" />
               </div>
               <p className="mt-5 max-w-[260px] text-[14.5px] leading-relaxed text-neutral-500 dark:text-neutral-400">
-                Start a session and a QR code will appear here for your iPhone to scan.
+                Start a session and a QR code will appear here for your iPhone
+                to scan.
               </p>
             </div>
           )}
@@ -577,14 +667,15 @@ export default function WifiUpload() {
             <div className="mt-6 w-full text-left">
               <p className="mb-2 flex items-center gap-2 text-[14px] font-semibold">
                 <CheckCircle2 size={16} className="text-emerald-500" />
-                Received {received.length} · {formatBytes(session.received_bytes || 0)}
+                Received {received.length} ·{" "}
+                {formatBytes(session.received_bytes || 0)}
                 {session.active && receivedRate && (
                   <span className="font-medium text-[#0a84ff] tabular-nums">
                     · {receivedRate}
                   </span>
                 )}
               </p>
-              <p className="mb-2 truncate text-[12.5px] text-neutral-500">
+              <p className="mb-2 path text-[12.5px] text-neutral-500">
                 Saved to {session.destination || destination}
               </p>
               <ul className="nice-scroll max-h-44 space-y-1 overflow-y-auto pr-1">
@@ -606,6 +697,11 @@ export default function WifiUpload() {
       </div>
       {session?.active && (
         <div className="mx-auto max-w-5xl">
+          <p role="status">
+            {session.phone_active
+              ? "Phone active in the last 15 seconds"
+              : "Waiting for a phone"}
+          </p>
           <SharePanel />
         </div>
       )}

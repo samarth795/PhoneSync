@@ -56,6 +56,7 @@ def build_registry() -> DeviceRegistry:
     return DeviceRegistry(providers)
 
 
+upload_slots = asyncio.Semaphore(2)
 registry = build_registry()
 settings_store = SettingsStore()
 # One dedupe index shared by cable saves and Wi-Fi receives.
@@ -69,6 +70,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     logger.info(
         "PhoneSync %s started (mock_mode=%s).", APP_VERSION, settings.mock_mode
     )
+    desktop.enabled = settings_store.load()["auto_shutdown"]
     yield
 
 
@@ -100,7 +102,7 @@ app.add_middleware(
 # reach the upload page and /api/upload/* (token-checked per endpoint).
 # The library/save/delete/settings APIs are never exposed to the network.
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
-_LAN_ALLOWED_PREFIXES = ("/upload", "/assets/", "/api/upload/")
+_LAN_ALLOWED_PREFIXES = ("/assets/", "/api/upload/")
 _LAN_ALLOWED_EXACT = {"/upload", "/favicon.ico", "/favicon.png"}
 
 
@@ -114,6 +116,12 @@ def _is_loopback(host: str | None) -> bool:
 @app.middleware("http")
 async def lan_guard(request: Request, call_next):
     client_host = request.client.host if request.client else None
+    if _is_loopback(client_host) and request.url.path.startswith("/api/") and not request.url.path.startswith("/api/upload/"):
+        origin = request.headers.get("origin")
+        if not _is_loopback(request.url.hostname) and not (settings.mock_mode and request.url.hostname == "testserver"):
+            return Response(status_code=403)
+        if origin and origin != f"{request.url.scheme}://{request.headers.get('host')}" and origin not in {"http://localhost:5173", "http://127.0.0.1:5173"}:
+            return Response(status_code=403)
     if not _is_loopback(client_host):
         path = request.url.path
         if path not in _LAN_ALLOWED_EXACT and not path.startswith(_LAN_ALLOWED_PREFIXES):
@@ -127,6 +135,18 @@ async def lan_guard(request: Request, call_next):
                     }
                 },
             )
+    if request.url.path.startswith("/api/upload/"):
+        await upload_manager.pace_code(
+            _upload_credential(request, request.query_params.get("token")),
+            client_host or "unknown",
+        )
+    if request.url.path in {"/api/upload/files", "/api/share/files"} and request.method == "POST":
+        desktop.busy += 1
+        try:
+            async with upload_slots:
+                return await call_next(request)
+        finally:
+            desktop.busy -= 1
     return await call_next(request)
 
 
@@ -284,7 +304,12 @@ async def update_settings(payload: SettingsUpdate) -> AppSettings:
         values.pop("theme")
     if "thumbnail_size" in values:
         values["thumbnail_size"] = max(96, min(280, int(values["thumbnail_size"])))
-    return AppSettings(**settings_store.save(values))
+    saved = AppSettings(**settings_store.save(values))
+    desktop.enabled = saved.auto_shutdown
+    if "auto_shutdown" in values and saved.auto_shutdown != payload.auto_shutdown:
+        raise DeviceError("settings_failed", "Could not save the shutdown preference.",
+                          action="Check settings folder permissions.", status_code=500)
+    return saved
 
 
 @app.get("/api/devices/{device_id}/photos/{item_id}/info", response_model=PhotoInfo)
@@ -304,31 +329,26 @@ async def open_folder(payload: dict) -> dict[str, object]:
     """Open a folder in Finder/Explorer (used after a save completes)."""
     import subprocess
     import sys
+    import os
 
-    raw = str(payload.get("path") or "")
-    folder = Path(raw).expanduser()
-    if not folder.is_absolute() or not folder.is_dir():
-        raise DeviceError(
-            "folder_not_found",
-            "That folder does not exist on this computer.",
-            action="Check the path, or save again to create it.",
-            status_code=404,
-        )
-    command = (
-        ["open", str(folder)]
-        if sys.platform == "darwin"
-        else ["explorer", str(folder)]
-        if sys.platform.startswith("win")
-        else ["xdg-open", str(folder)]
-    )
+    raw = str(payload.get("path") or "").strip()
     try:
-        subprocess.Popen(command)
-    except OSError as exc:
+        folder = Path(os.path.normpath(os.path.expanduser(raw)))
+        if not raw or not folder.is_absolute() or "\x00" in raw:
+            raise DeviceError("invalid_folder", "Choose an absolute folder path.",
+                              action="Use Change folder.", status_code=422)
+        await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
+        if sys.platform == "win32":
+            await asyncio.to_thread(os.startfile, str(folder), "explore")
+        else:
+            opener = "open" if sys.platform == "darwin" else "xdg-open"
+            await asyncio.to_thread(subprocess.run, [opener, str(folder)], check=True,
+                                    timeout=15, capture_output=True)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise DeviceError(
-            "open_folder_failed",
-            "PhoneSync could not open that folder.",
-            action=f"Open it manually: {folder}",
-            status_code=501,
+            "open_folder_failed", "PhoneSync could not create or open this folder.",
+            action="Check the path and permissions, or choose another folder.",
+            status_code=500,
         ) from exc
     return {"opened": str(folder)}
 
@@ -559,7 +579,7 @@ async def device_events(request: Request) -> StreamingResponse:
 
     async def stream() -> AsyncIterator[str]:
         last_payload: str | None = None
-        while not await request.is_disconnected():
+        while not desktop.stop and not await request.is_disconnected():
             try:
                 devices = await registry.list_devices()
                 payload_obj: dict[str, object] = {
@@ -586,14 +606,79 @@ if (FRONTEND_DIST / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
 
 
-def main() -> None:
-    import uvicorn
+from backend.idle_shutdown import desktop, serve
 
+hash_slot = asyncio.Semaphore(1)
+
+
+@app.get("/api/devices/{device_id}/photos/{item_id}/digest")
+async def digest(device_id: str, item_id: str, request: Request):
+    """Hash every component with bounded memory on explicit cleanup scans."""
+    import hashlib
+    item = await registry.get_item(device_id, item_id)
+    provider = registry.provider_for(device_id)
+    sources = [(item.path, item.size_bytes)]
+    if item.companion_path:
+        sources.append((item.companion_path, item.companion_size_bytes))
+    hashes = []
+    async with hash_slot:
+        for path, size in sources:
+            if not size:
+                return Response(status_code=422)
+            sha = hashlib.sha256()
+            received = 0
+            async for chunk in provider.stream_file(device_id, path, 0, size):
+                if await request.is_disconnected():
+                    return Response(status_code=499)
+                sha.update(chunk)
+                received += len(chunk)
+            if received != size:
+                return Response(status_code=409)
+            hashes.append(sha.hexdigest())
+    return {"hashes": hashes}
+
+
+
+@app.get("/api/desktop")
+async def desktop_identity():
+    return "PhoneSync"
+
+
+@app.post("/api/heartbeat")
+async def heartbeat():
+    desktop.beat()
+    return {"running": not desktop.stop}
+
+
+@app.post("/api/shutdown")
+async def shutdown():
+    if save_manager.running() or desktop.busy:
+        raise DeviceError("busy", "A transfer is active.", action="Finish or cancel it first.", status_code=409)
+    desktop.stop = True
+    return {"running": False}
+
+
+@app.get("/api/devices/{device_id}/photos/{item_id}/motion")
+async def motion(device_id: str, item_id: str, request: Request):
+    item = await registry.get_item(device_id, item_id)
+    if not item.companion_path or not item.companion_size_bytes:
+        return Response(status_code=404)
+    return await _video_response(device_id, item.model_copy(update={
+        "name": item.companion_path, "path": item.companion_path,
+        "size_bytes": item.companion_size_bytes
+    }), request)
+
+
+def protected() -> bool:
+    return save_manager.running() or upload_manager.active_session() is not None
+
+
+def main() -> None:
     print(f"PhoneSync: http://127.0.0.1:{settings.port}")
     print("Wi-Fi upload: open the Wi-Fi Upload tab to show the QR code.")
     if settings.mock_mode:
         print("Mock mode is ON (PHONESYNC_MOCK=1) — no real phone will be read.")
-    uvicorn.run(app, host=settings.host, port=settings.port)
+    serve(app, settings, protected)
 
 
 if __name__ == "__main__":

@@ -58,6 +58,9 @@ def _parse_exif(data: bytes) -> dict[str, Any]:
         aperture = _ratio(ifd.get(33437))
         if aperture:
             out["aperture"] = f"ƒ/{aperture:g}"
+        exposure = _ratio(ifd.get(33434))
+        if exposure and exposure > 0:
+            out["shutter"] = f"{exposure:g} s"
         if ifd.get(34855):
             try:
                 out["iso"] = int(ifd[34855])

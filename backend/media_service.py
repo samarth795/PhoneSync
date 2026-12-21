@@ -116,6 +116,8 @@ class MediaService:
             task = asyncio.create_task(run())
             self._inflight[key] = task
             task.add_done_callback(lambda _: self._inflight.pop(key, None))
+        else:
+            coro.close()
         return await asyncio.shield(task)
 
     async def _make_thumbnail(self, device_id: str, item: MediaItem, size: int) -> bytes:
@@ -137,6 +139,8 @@ class MediaService:
 
         # Fallback: decode the original still.
         if item.kind in (MediaKind.PHOTO, MediaKind.LIVE_PHOTO):
+            if item.size_bytes > 96 * 1024**2:
+                raise DeviceError("large_image", "Save as Original to view this large image.", action="Use Original.", status_code=422)
             data = await provider.read_file(device_id, item.path)
             try:
                 return await asyncio.to_thread(_decode_to_jpeg, data, size, 80)
@@ -157,6 +161,8 @@ class MediaService:
 
     async def _make_preview(self, device_id: str, item: MediaItem) -> bytes:
         provider = self.registry.provider_for(device_id)
+        if item.size_bytes > 96 * 1024**2:
+            raise DeviceError("large_image", "Save as Original to view this large image.", action="Use Original.", status_code=422)
         data = await provider.read_file(device_id, item.path)
         try:
             return await asyncio.to_thread(_decode_to_jpeg, data, 2048, 88)
