@@ -1,3 +1,4 @@
+import { post, tell } from "../actions";
 import { useEffect, useState } from "react";
 import {
   Activity,
@@ -118,8 +119,9 @@ function DiagnosticsPanel() {
         `App version: ${describeValue(data.app_version)}`,
         `OS: ${describeValue(data.os)}`,
         `Python: ${describeValue(data.python)}`,
-        `Devices: ${describeValue(data.devices)}`,
-        `Library: ${describeValue(data.library_counts)}`,
+        `Device states: ${data.devices?.map((d) => d.status).join(", ") || "none"}`,
+        `USB: ${data.device_error?.message || "Scan completed"}`,
+        `Library: ${describeValue(Object.values(data.library_counts || {}))}`,
         `Free space: ${describeFreeSpace(data.free_space)}`,
         "",
         "Recent log:",
@@ -144,8 +146,16 @@ function DiagnosticsPanel() {
         ["App version", describeValue(data.app_version)],
         ["OS", describeValue(data.os)],
         ["Python", describeValue(data.python)],
-        ["Devices", describeValue(data.devices)],
-        ["Library", describeValue(data.library_counts)],
+        ["USB check", data.device_error?.message || "Scan completed"],
+        [
+          "Next step",
+          data.device_error?.action ||
+            (data.os.startsWith("Windows")
+              ? "Install or open Apple Devices, unlock and tap Trust."
+              : "Unlock the phone, tap Trust and reconnect."),
+        ],
+        ["Devices", data.devices?.map((d) => d.status).join(", ") || "None"],
+        ["Library", describeValue(Object.values(data.library_counts || {}))],
         ["Free space", describeFreeSpace(data.free_space)],
       ]
     : [];
@@ -260,6 +270,33 @@ export default function SettingsPage({
         body: JSON.stringify(patch),
       });
       setSettings(next);
+      const field = Object.keys(patch)[0];
+      if (
+        [
+          "theme",
+          "structure",
+          "format",
+          "skip_existing",
+          "live_photo",
+          "auto_shutdown",
+        ].includes(field) &&
+        settings[field] !== next[field]
+      ) {
+        const before = settings[field];
+        tell("Preference saved", "settings", async () => {
+          const current = await api("/api/settings");
+          if (current[field] !== next[field])
+            throw new Error("Preference changed again.");
+          const restored = await api(
+            "/api/settings",
+            post({ [field]: before }),
+          );
+          if (restored[field] !== before)
+            throw new Error("Could not restore preference.");
+          setSettings(restored);
+          if (field === "theme") setTheme(before);
+        });
+      }
       setSaved(true);
       setTimeout(() => setSaved(false), 1500);
     } catch (err) {

@@ -136,6 +136,9 @@ class SaveJobState(str, Enum):
 
 
 class SaveJobProgress(BaseModel):
+    journal_id: str = ""
+    file_bytes: int = 0
+    file_total: int = 0
     job_id: str
     device_id: str
     state: SaveJobState
@@ -269,6 +272,7 @@ class UploadSessionStatus(BaseModel):
 
 
 class UploadSessionInfo(BaseModel):
+    remaining: list[str] = Field(default_factory=list)
     """What the phone page may see: no token, no library, just the target."""
 
     computer_name: str

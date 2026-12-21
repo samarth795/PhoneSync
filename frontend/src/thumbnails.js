@@ -55,22 +55,36 @@ function subscribe(url, set) {
     }
   };
 }
+const tiles = new WeakMap();
+let observer;
 export function useThumbnail(url) {
   const ref = useRef(null),
     [src, set] = useState();
   useEffect(() => {
-    let release;
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) release ??= subscribe(url, set);
-      else if (release) {
-        release();
-        release = null;
+    const tile = ref.current;
+    let release, timer;
+    set(undefined);
+    observer ??= new IntersectionObserver((entries) => {
+      for (const entry of entries)
+        tiles.get(entry.target)?.(entry.isIntersecting);
+    });
+    tiles.set(tile, (visible) => {
+      clearTimeout(timer);
+      if (visible)
+        timer = setTimeout(() => {
+          release ??= subscribe(url, set);
+        }, 55);
+      else {
+        release?.();
+        release = undefined;
         set(undefined);
       }
     });
-    observer.observe(ref.current);
+    observer.observe(tile);
     return () => {
-      observer.disconnect();
+      clearTimeout(timer);
+      observer.unobserve(tile);
+      tiles.delete(tile);
       release?.();
     };
   }, [url]);
