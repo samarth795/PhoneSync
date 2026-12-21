@@ -1,4 +1,4 @@
-## PhoneSync 1.1.0 review
+## PhoneSync 1.1.1 review
 
 Based on main d9219c3221d7dfb942bdd466f1168957d0a1847f (v1.0.1 commit, embedded version 1.0.0). The private 1.0.3 code was unavailable. This branch independently restores missing behavior. No binaries were released.
 

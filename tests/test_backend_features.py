@@ -340,7 +340,7 @@ def test_diagnostics_shape_counts_and_log_scrub(tmp_path: Path) -> None:
     res = client.get("/api/diagnostics")
     assert res.status_code == 200, res.text
     body = res.json()
-    assert body["app_version"] == "1.1.0"
+    assert body["app_version"] == "1.1.1"
     assert isinstance(body["os"], str) and body["os"]
     assert body["python"][0].isdigit()
     assert body["devices"][0]["id"] == MOCK_DEVICE_ID

@@ -17,7 +17,7 @@ import sys
 from collections import deque
 from pathlib import Path
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 MAX_LOG_LINES = 500
 LOG_TAIL_LINES = 100
 

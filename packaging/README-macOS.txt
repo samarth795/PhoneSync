@@ -1,4 +1,4 @@
-PhoneSync for Mac (Apple Silicon) — Developed by Samarth Kapadia
+PhoneSync v1.1.1 for Mac (Apple Silicon) — Developed by Samarth Kapadia
 ==================================================
 
 1. Open PhoneSync.dmg and drag PhoneSync into the Applications folder.

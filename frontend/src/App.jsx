@@ -162,13 +162,28 @@ function EmptyState({ device, pairing, onPair, error }) {
             ? "Trust this computer"
             : device?.status === "locked"
               ? "Unlock your iPhone"
-              : "Connect your iPhone"}
+              : error
+                ? "USB check failed"
+                : "Connect your iPhone"}
         </h2>
-        <p className="mt-2.5 text-[15px] leading-relaxed text-neutral-500 dark:text-neutral-400">
-          {error ||
-            device?.message ||
-            "Connect your iPhone with a cable, unlock it, and your photos will appear here. Nothing is copied until you choose to save."}
-        </p>
+        {error ? (
+          <div
+            role="alert"
+            className="mt-4 w-full rounded-[18px] border border-amber-500/30 bg-amber-500/10 px-4 py-3.5 text-left text-[14px] leading-relaxed text-amber-900 dark:text-amber-100"
+          >
+            <p className="font-semibold">PhoneSync could not check for a USB iPhone.</p>
+            <p className="mt-1">{error}</p>
+            <p className="mt-2 text-amber-800/80 dark:text-amber-100/75">
+              On Windows, keep Apple Devices installed, unlock the iPhone,
+              tap Trust if asked, then replug the cable.
+            </p>
+          </div>
+        ) : (
+          <p className="mt-2.5 text-[15px] leading-relaxed text-neutral-500 dark:text-neutral-400">
+            {device?.message ||
+              "Connect your iPhone with a cable, unlock it, and your photos will appear here. Nothing is copied until you choose to save."}
+          </p>
+        )}
         {device?.status === "trust_required" && (
           <button
             type="button"

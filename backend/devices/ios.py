@@ -62,9 +62,9 @@ def _usbmux_unavailable(exc: BaseException) -> DeviceError:
         "apple_device_service_unreachable",
         "PhoneSync cannot reach Apple's device service on this computer.",
         action=(
-            "On Windows, install the Apple Devices app (or iTunes) from the "
-            "Microsoft Store and make sure the Apple Mobile Device Service is "
-            "running. On Linux, install and start usbmuxd. Then replug the iPhone."
+            "On Windows, open Apple's free Apple Devices app (or iTunes) from "
+            "the Microsoft Store, keep the iPhone unlocked, tap Trust if asked, "
+            "then replug the cable. On Linux, install and start usbmuxd."
         ),
         status_code=503,
     )
@@ -125,11 +125,19 @@ class IOSProvider:
     async def _list_mux_devices(self) -> list[Any]:
         try:
             from pymobiledevice3.usbmux import list_devices
-        except Exception as exc:  # package missing/broken
+        except Exception as exc:  # package missing/broken (e.g. pywin32)
+            missing = getattr(exc, "name", None)
+            detail = f" Missing component: {missing}." if missing else ""
             raise DeviceError(
                 "pymobiledevice3_unavailable",
-                "The iPhone communication library (pymobiledevice3) is not available.",
-                action="Re-run run.bat / run.sh so dependencies install into .venv.",
+                "PhoneSync's USB component could not load, so cable detection "
+                f"is unavailable.{detail}",
+                action=(
+                    "Re-download and reinstall the latest PhoneSync, then "
+                    "reopen it with the iPhone unlocked. Wi-Fi Upload still "
+                    "works meanwhile. If it persists, copy the diagnostic "
+                    "log from Settings."
+                ),
                 status_code=503,
             ) from exc
         try:

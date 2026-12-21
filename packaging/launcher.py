@@ -30,6 +30,38 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+def setup_windows_pywin32_paths() -> None:
+    """Make bundled pywin32 importable without its post-install step.
+
+    pymobiledevice3's Windows usbmux path imports win32security. The
+    pywin32 wheel puts extension modules under site-packages/win32 and
+    shared DLLs under site-packages/pywin32_system32; pywin32.pth
+    normally wires this up, but do it explicitly too so a standalone
+    pythonw runtime cannot silently miss it. No-op off Windows and
+    when running from source (no bundled runtime beside the app).
+    """
+    if sys.platform != "win32":
+        return
+    app_dir = Path(__file__).resolve().parent.parent
+    site_packages = app_dir.parent / "runtime" / "Lib" / "site-packages"
+    for rel in ("win32", "win32/lib", "pythonwin"):
+        candidate = site_packages / rel
+        if candidate.is_dir() and str(candidate) not in sys.path:
+            sys.path.insert(0, str(candidate))
+    add_dll_directory = getattr(os, "add_dll_directory", None)
+    if add_dll_directory is not None:
+        for rel in ("pywin32_system32", "win32"):
+            candidate = site_packages / rel
+            if candidate.is_dir():
+                try:
+                    add_dll_directory(str(candidate))
+                except OSError:
+                    pass
+
+
+setup_windows_pywin32_paths()
+
+
 def log_path() -> Path:
     override = os.environ.get("PHONESYNC_LOG")
     if override:

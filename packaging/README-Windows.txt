@@ -1,4 +1,4 @@
-PhoneSync for Windows — Developed by Samarth Kapadia
+PhoneSync v1.1.1 for Windows — Developed by Samarth Kapadia
 ======================================
 
 Install (recommended): run PhoneSync-Setup.exe. It installs PhoneSync for

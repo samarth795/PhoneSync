@@ -11,6 +11,15 @@ Outputs in ~/workspace/phonesync-build/dist/:
 
 Bundles contain a standalone CPython 3.12 runtime + platform wheels +
 app code + pre-built frontend. No source-repo layout, no venv.
+
+Windows wheels MUST include pywin32 (cp312/win_amd64): pymobiledevice3
+requires it on Windows and its usbmux module imports win32security.
+Without it USB detection fails on Windows while Wi-Fi still works.
+Prepare/refresh the Windows wheelhouse with:
+  python3 -m pip download --only-binary=:all: --platform win_amd64 \
+    --python-version 312 --implementation cp --abi cp312 \
+    -d ~/workspace/phonesync-build/wheels-win -r requirements.txt
+The Windows build fails loudly if pywin32/colorama are missing.
 """
 
 from __future__ import annotations
@@ -29,6 +38,19 @@ DIST = BUILD / "dist"
 # Proven unused by the AFC/lockdown code path (import-block tested).
 PRUNE_WHEELS = ("av-", "ipython-", "jedi-", "pykdebugparser-", "qh3-",
                 "parso-", "matplotlib-")
+# pymobiledevice3 -> pywin32 on Windows (usbmux imports win32security);
+# typer -> colorama on Windows. Missing either breaks the Windows bundle.
+REQUIRED_WINDOWS_WHEELS = ("pywin32-", "colorama-")
+REQUIRED_WINDOWS_FILES = (
+    "win32/win32security.pyd",
+    "win32/win32api.pyd",
+    "win32/lib/pywintypes.py",
+    "win32com/__init__.py",
+    "pythoncom.py",
+    "pywin32.pth",
+    "pywin32_system32/pywintypes312.dll",
+    "pywin32_system32/pythoncom312.dll",
+)
 
 
 def log(*a):
@@ -59,6 +81,26 @@ def install_wheels(wheels_dir: Path, site_packages: Path) -> int:
     for junk in site_packages.rglob("__pycache__"):
         shutil.rmtree(junk, ignore_errors=True)
     return count
+
+
+def require_windows_wheels(wheels_dir: Path) -> None:
+    names = [w.name.lower() for w in wheels_dir.glob("*.whl")]
+    missing = [prefix for prefix in REQUIRED_WINDOWS_WHEELS
+               if not any(name.startswith(prefix) for name in names)]
+    if missing:
+        raise SystemExit(
+            "Windows wheelhouse is missing " + ", ".join(missing) +
+            " wheel(s). pymobiledevice3 needs pywin32 on Windows "
+            "(usbmux imports win32security); without it USB detection "
+            "fails. Download cp312/win_amd64 wheels into " + str(wheels_dir))
+
+
+def verify_windows_site_packages(site_packages: Path) -> None:
+    missing = [rel for rel in REQUIRED_WINDOWS_FILES
+               if not (site_packages / rel).is_file()]
+    if missing:
+        raise SystemExit(
+            "Windows bundle is missing pywin32 files: " + ", ".join(missing))
 
 
 def extract_runtime(tarball: Path, dest: Path) -> Path:
@@ -210,8 +252,8 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
   <key>CFBundleName</key><string>PhoneSync</string>
   <key>CFBundleDisplayName</key><string>PhoneSync</string>
   <key>CFBundleIdentifier</key><string>dev.samarth.phonesync</string>
-  <key>CFBundleVersion</key><string>1.1.0</string>
-  <key>CFBundleShortVersionString</key><string>1.1.0</string>
+  <key>CFBundleVersion</key><string>1.1.1</string>
+  <key>CFBundleShortVersionString</key><string>1.1.1</string>
   <key>CFBundleExecutable</key><string>PhoneSync</string>
   <key>CFBundleIconFile</key><string>icon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -242,8 +284,10 @@ def build_windows() -> Path:
     # Trim runtime junk
     for junk in ("Lib/test", "Lib/idlelib", "Lib/tkinter", "tcl"):
         shutil.rmtree(stage / "runtime" / junk, ignore_errors=True)
+    require_windows_wheels(BUILD / "wheels-win")
     site = stage / "runtime" / "Lib" / "site-packages"
     n = install_wheels(BUILD / "wheels-win", site)
+    verify_windows_site_packages(site)
     log("  wheels installed:", n)
     copy_app(stage / "app")
     shutil.copy2(ROOT / "packaging" / "README-Windows.txt", stage / "README.txt")
