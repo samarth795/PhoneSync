@@ -1,11 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, formatBytes, previewUrl, thumbUrl } from "../lib";
+import { suggestions, timeTwins } from "../analysis";
+import { post, tell } from "../actions";
 import { bytes, day, candidates, read, write } from "../library";
 
 export function Filters({ value, set, snapshot, restore }) {
   const [presets, update] = useState(() => read("ps-filters", []));
   function store(list) {
-    if (write("ps-filters", list)) update(list);
+    if (write("ps-filters", list)) {
+      update(list);
+      tell("Filter presets updated", "filters", () => {
+        if (
+          JSON.stringify(read("ps-filters", [])) !== JSON.stringify(list) ||
+          !write("ps-filters", presets)
+        )
+          throw new Error("Presets changed.");
+        update(presets);
+      });
+    }
   }
   return (
     <details className="tools">
@@ -88,8 +100,13 @@ export function Collections({
   setActive,
   change,
   selection = [],
+  library = [],
 }) {
   const current = books.find((b) => b.name === active) || books[0];
+  const count = useMemo(() => {
+    const ids = new Set(current.ids);
+    return library.reduce((s, i) => (ids.has(i.id) ? s + bytes(i) : s), 0);
+  }, [current, library]);
   function rename(create) {
     const name = prompt(
       "PhoneSync collection name",
@@ -111,7 +128,9 @@ export function Collections({
         onChange={(e) => setActive(e.target.value)}
       >
         {books.map((b) => (
-          <option key={b.name}>{b.name}</option>
+          <option key={b.name} value={b.name}>
+            {b.name} ({b.ids.length})
+          </option>
         ))}
       </select>
       <button onClick={() => rename(true)}>+ Collection</button>
@@ -156,7 +175,10 @@ export function Collections({
               </button>
             </>
           )}
-          <small>Only in this browser · Apple Photos stays unchanged</small>
+          <small>
+            {formatBytes(count)} available · PhoneSync only · Apple Photos stays
+            unchanged
+          </small>
         </>
       )}
     </div>
@@ -172,28 +194,84 @@ export function Cleanup({
   setReview,
   selected,
   visible,
+  scanKind,
+  kind,
+  signals,
+  setSignals,
+  suggest,
 }) {
   const [status, report] = useState(""),
     [running, run] = useState(false);
   const controller = useRef();
-  useEffect(() => () => controller.current?.abort(), [items]);
+  useEffect(
+    () => () => {
+      controller.current?.abort();
+      controller.current = null;
+    },
+    [items],
+  );
+  async function analyse(mode) {
+    kind(mode);
+    setReview(false);
+    const c = (controller.current = new AbortController());
+    run(true);
+    setDuplicates(null);
+    const candidates = items.filter(
+      (i) =>
+        i.kind !== "video" &&
+        ["heic", "heif", "jpg", "jpeg", "png"].includes(i.extension),
+    );
+    const data = { ...signals };
+    try {
+      const pending = candidates.filter((i) => !data[i.id]);
+      for (let pos = 0; pos < pending.length; pos += 12) {
+        report(
+          "Analysing " +
+            (candidates.length - pending.length + pos) +
+            " / " +
+            candidates.length,
+        );
+        const batch = await api(
+          "/api/devices/" + encodeURIComponent(deviceId) + "/analysis",
+          {
+            ...post({ ids: pending.slice(pos, pos + 12).map((i) => i.id) }),
+            signal: c.signal,
+          },
+        );
+        for (const result of batch) data[result.id] = result;
+      }
+      const groups = suggestions(candidates, data, mode);
+      setDuplicates(groups);
+      report(
+        groups.flat().length +
+          " suggestions · " +
+          (items.length - candidates.filter((i) => data[i.id]?.usable).length) +
+          " unsupported or low-detail",
+      );
+    } catch (e) {
+      report(c.signal.aborted ? "Stopped. Run again to continue." : e.message);
+    } finally {
+      if (controller.current === c) {
+        setSignals(data);
+        run(false);
+      }
+    }
+  }
   async function scan() {
+    kind("exact");
+    setReview(false);
     const c = (controller.current = new AbortController());
     run(true);
     setDuplicates(null);
     const groups = [],
       buckets = candidates(items);
+    const total = buckets.reduce((s, g) => s + g.length, 0);
     let n = 0;
     try {
       for (const bucket of buckets) {
         const hashes = new Map();
         for (const i of bucket) {
-          report(
-            "Checking " +
-              ++n +
-              " of " +
-              buckets.reduce((s, g) => s + g.length, 0),
-          );
+          report("Checking " + ++n + " of " + total);
           const { hashes: parts } = await api(
             "/api/devices/" +
               encodeURIComponent(deviceId) +
@@ -226,6 +304,29 @@ export function Cleanup({
         <button onClick={() => (running ? controller.current.abort() : scan())}>
           {running ? "Stop scan" : "Check exact duplicates"}
         </button>
+        {!running && (
+          <>
+            <button onClick={() => analyse("similar")}>Similar shots</button>
+            <button onClick={() => analyse("soft")}>Blur estimate</button>
+          </>
+        )}
+        {duplicates?.length > 0 && scanKind === "similar" && (
+          <button
+            onClick={() => {
+              const ids = new Set(visible.map((i) => i.id));
+              suggest(
+                duplicates.flatMap((g) =>
+                  g
+                    .slice(1)
+                    .filter((i) => ids.has(i.id))
+                    .map((i) => i.id),
+                ),
+              );
+            }}
+          >
+            Select all but sharpest
+          </button>
+        )}
         {duplicates && (
           <button
             onClick={() => {
@@ -239,15 +340,20 @@ export function Cleanup({
         <span role="status">{status}</span>
       </div>
       <small>
-        Scan reads equal-size candidates over USB. Select items, then Save to
-        review optional deletion. AFC bypasses Recently Deleted and may leave
-        ghosts until iOS re-indexes.
+        Similar shots use thumbnail detail within 90 seconds. Sharpest is
+        suggested first. Soft scenes may be intentional. HEIC/JPG/PNG and Live
+        stills only for visual estimates. Exact checks read matching sizes over
+        USB. Select items, then Save to review optional deletion. AFC bypasses
+        Recently Deleted and may leave ghosts until iOS re-indexes.
       </small>
     </div>
   );
 }
 
-export function Insights({ items, counts, newCount, go }) {
+export function Insights({ items, counts, newCount, go, pair }) {
+  const twins = useMemo(() => timeTwins(items), [items]);
+  const [twin, next] = useState(0);
+  const match = twins[twin % twins.length];
   const [period, set] = useState("Year");
   const data = useMemo(() => {
     const map = new Map(),
@@ -299,6 +405,29 @@ export function Insights({ items, counts, newCount, go }) {
           </button>
         ))}
       </div>
+      {match && (
+        <article className="twins">
+          <div>
+            <h3>Time twins</h3>
+            <p>
+              Same day, different years · {match.gap} minutes apart by local
+              clock. Based on file dates.
+            </p>
+            <div className="row">
+              <button onClick={() => pair(match.items)}>Compare years</button>
+              {twins.length > 1 && (
+                <button onClick={() => next((n) => n + 1)}>Next pairing</button>
+              )}
+            </div>
+          </div>
+          {match.items.map((i) => (
+            <figure key={i.id}>
+              <img alt={i.name} src={thumbUrl(i.device_id, i.id)} />
+              <figcaption>{day(i)}</figcaption>
+            </figure>
+          ))}
+        </article>
+      )}
       <div className="cards">
         <article>
           Screenshots
@@ -354,7 +483,54 @@ export function Albums({ albums, open, deviceId }) {
   );
 }
 
-export function Compare({ items, deviceId, close }) {
+function CompareItem({ item, deviceId, signal }) {
+  const [zoom, scale] = useState(1),
+    [info, set] = useState(null);
+  useEffect(() => {
+    if (item.kind === "video") return;
+    const c = new AbortController();
+    api(previewUrl(deviceId, item.id).replace(/preview$/, "info"), {
+      signal: c.signal,
+    })
+      .then(set)
+      .catch(() => {});
+    return () => c.abort();
+  }, [item, deviceId]);
+  const w = info?.width || item.width,
+    h = info?.height || item.height;
+  return (
+    <figure>
+      <div className="compare-frame">
+        {item.kind === "video" ? (
+          <video preload="none" controls src={previewUrl(deviceId, item.id)} />
+        ) : (
+          <img
+            alt={item.name}
+            style={{
+              width: zoom * 100 + "%",
+              height: zoom * 100 + "%",
+              maxWidth: "none",
+            }}
+            src={previewUrl(deviceId, item.id)}
+          />
+        )}
+      </div>
+      <figcaption>
+        {item.name} · {day(item)} · {formatBytes(bytes(item))} ·{" "}
+        {w && h ? w + " × " + h : "Resolution unknown"}
+        {signal && <span> · Edge score {signal.sharpness}</span>}
+      </figcaption>
+      {item.kind !== "video" && (
+        <button onClick={() => scale(zoom === 4 ? 1 : zoom * 2)}>
+          Zoom {zoom}×
+        </button>
+      )}
+    </figure>
+  );
+}
+export function Compare({ items, deviceId, close, signals }) {
+  const [wipe, show] = useState(false),
+    [position, set] = useState(50);
   return (
     <div
       role="dialog"
@@ -362,65 +538,42 @@ export function Compare({ items, deviceId, close }) {
       aria-label="Compare"
       className="compare"
     >
-      <button onClick={close}>Close comparison</button>
-      {items.map((i) => (
-        <figure key={i.id}>
-          {i.kind === "video" ? (
-            <video preload="none" controls src={previewUrl(deviceId, i.id)} />
-          ) : (
-            <img alt={i.name} src={previewUrl(deviceId, i.id)} />
-          )}
-          <figcaption>
-            {i.name} · {formatBytes(bytes(i))}
-          </figcaption>
-        </figure>
-      ))}
-    </div>
-  );
-}
-
-export function Activity({ deviceId, items, retry }) {
-  const history = read("jobs:" + deviceId, []);
-  return (
-    <div className="dashboard">
-      <h2>Recent saves on this browser</h2>
-      {!history.length && (
-        <p>
-          Completed and interrupted jobs appear here after the save dialog
-          receives their results.
-        </p>
+      <div className="row compare-controls">
+        <button onClick={close}>Close comparison</button>
+        {items.every((i) => i.kind !== "video") && (
+          <button aria-pressed={wipe} onClick={() => show(!wipe)}>
+            {wipe ? "Side by side" : "Slide to compare"}
+          </button>
+        )}
+      </div>
+      {wipe ? (
+        <div className="wipe" style={{ "--split": position + "%" }}>
+          {items.map((i, n) => (
+            <img
+              key={i.id}
+              alt={i.name}
+              style={n ? { clipPath: "inset(0 0 0 var(--split))" } : {}}
+              src={previewUrl(deviceId, i.id)}
+            />
+          ))}
+          <span aria-hidden="true" />
+          <input
+            type="range"
+            aria-label="Photo comparison divider"
+            value={position}
+            onChange={(e) => set(e.target.value)}
+          />
+        </div>
+      ) : (
+        items.map((i) => (
+          <CompareItem
+            key={i.id}
+            item={i}
+            deviceId={deviceId}
+            signal={signals[i.id]}
+          />
+        ))
       )}
-      {history.map((job) => {
-        const ids = new Set(job.failed_ids),
-          failed = items.filter((i) => ids.has(i.id));
-        return (
-          <article key={job.job_id}>
-            <b>
-              {job.state} · {new Date(job.finished).toLocaleString()}
-            </b>
-            <p>{job.destination}</p>
-            {job.saved} saved · {job.skipped} skipped · {job.failed} failed ·{" "}
-            {job.seconds}s · {formatBytes(job.bytes_done / job.seconds)}/s
-            processed
-            <div className="row">
-              <a
-                download={"PhoneSync-" + job.job_id + ".json"}
-                href={
-                  "data:application/json;charset=utf-8," +
-                  encodeURIComponent(JSON.stringify(job, null, 2))
-                }
-              >
-                Download job summary
-              </a>
-              {failed.length > 0 && (
-                <button onClick={() => retry(failed)}>
-                  Retry remaining ({failed.length})
-                </button>
-              )}
-            </div>
-          </article>
-        );
-      })}
     </div>
   );
 }

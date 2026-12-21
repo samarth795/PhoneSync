@@ -29,8 +29,14 @@ document.addEventListener(
     if (!current) return;
     if (e.key === "Escape") {
       const label = current.getAttribute("aria-label");
-      if (label === "Compare" || label === "Welcome to PhoneSync")
-        { e.stopPropagation(); controls()[0]?.click(); }
+      if (
+        label === "Send to phone" ||
+        label === "Compare" ||
+        label === "Welcome to PhoneSync"
+      ) {
+        e.stopPropagation();
+        controls()[0]?.click();
+      }
     }
     if (e.key !== "Tab") return;
     const list = controls();

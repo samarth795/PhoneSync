@@ -21,6 +21,7 @@ from __future__ import annotations
 from collections import deque
 import asyncio
 import hashlib
+from backend.journal import publish
 import hmac
 import io
 import logging
@@ -54,8 +55,17 @@ SESSION_TTL = timedelta(minutes=30)
 SESSION_MAX_LIFETIME = timedelta(hours=4)
 MAX_FILE_BYTES = 20 * 1024**3  # 20 GB per file
 ALLOWED_EXTENSIONS = {
-    "heic", "heif", "jpg", "jpeg", "png", "gif", "webp", "dng",
-    "mov", "mp4", "m4v",
+    "heic",
+    "heif",
+    "jpg",
+    "jpeg",
+    "png",
+    "gif",
+    "webp",
+    "dng",
+    "mov",
+    "mp4",
+    "m4v",
 }
 VIDEO_EXTENSIONS = {"mov", "mp4", "m4v"}
 JPEG_EXTENSIONS = {"jpg", "jpeg"}
@@ -252,15 +262,16 @@ class UploadSession:
     port: int
     expires_at: datetime
     options: UploadOptions = field(default_factory=UploadOptions)
-    created_at: datetime = field(
-        default_factory=lambda: datetime.now(timezone.utc)
-    )
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     warning: str | None = None
     free_bytes: int | None = None
     received: list[ReceivedFile] = field(default_factory=list)
     # Accepted uploads so far; filename_template {index} is this + 1.
     received_uploads: int = 0
     last_seen: float | None = None
+    tickets: dict = field(default_factory=dict)
+    receiving: set = field(default_factory=set)
+    recovering: bool = False
 
     @property
     def url(self) -> str:
@@ -417,16 +428,23 @@ class UploadManager:
         if session is None or session.expired:
             return {
                 "active": False,
-                "received": [self._received_dict(r) for r in session.received] if session else [],
+                "received": [self._received_dict(r) for r in session.received]
+                if session
+                else [],
                 "received_count": len(session.received) if session else 0,
-                "received_bytes": sum(r.size for r in session.received if not r.skipped) if session else 0,
-                "options": (session.options if session else UploadOptions()).model_dump(mode="json"),
+                "received_bytes": sum(r.size for r in session.received if not r.skipped)
+                if session
+                else 0,
+                "options": (session.options if session else UploadOptions()).model_dump(
+                    mode="json"
+                ),
                 "warning": session.warning if session else None,
                 "free_bytes": session.free_bytes if session else None,
             }
         return {
             "active": True,
-            "phone_active": session.last_seen is not None and time.monotonic()-session.last_seen < 15,
+            "phone_active": session.last_seen is not None
+            and time.monotonic() - session.last_seen < 15,
             "token": session.token,
             "short_code": session.short_code,
             "url": session.url,
@@ -479,13 +497,17 @@ class UploadManager:
             )
         if not ok or session is None or session.expired:
             if (
-                session and not session.expired and credential
+                session
+                and not session.expired
+                and credential
                 and self._fingerprint(credential) not in self._retired
             ):
                 if self._lockouts.get(client_ip, 0) > now:
                     raise DeviceError(
-                        "upload_rate_limited", "Too many incorrect codes.",
-                        action="Check the current code or scan the QR code.", status_code=429,
+                        "upload_rate_limited",
+                        "Too many incorrect codes.",
+                        action="Check the current code or scan the QR code.",
+                        status_code=429,
                     )
                 self._record_failure(client_ip, now)
             if session is not None and session.expired and ok:
@@ -507,7 +529,11 @@ class UploadManager:
         return session
 
     def _record_failure(self, client_ip: str, now: float) -> None:
-        attempts = [t for t in self._failures.get(client_ip, []) if now - t < FAILURE_WINDOW_SECONDS]
+        attempts = [
+            t
+            for t in self._failures.get(client_ip, [])
+            if now - t < FAILURE_WINDOW_SECONDS
+        ]
         attempts.append(now)
         self._failures[client_ip] = attempts
         if len(attempts) >= MAX_FAILURES:
@@ -536,9 +562,7 @@ class UploadManager:
             stem = taken_on.strftime("IMG_%Y%m%d_%H%M%S")
         # Filename template renders the stem naming decided on:
         # {original} is the kept name, or the generated IMG_... stem.
-        stem = render_stem(
-            options.filename_template, stem, when=taken_on, index=index
-        )
+        stem = render_stem(options.filename_template, stem, when=taken_on, index=index)
         original_name = f"{stem}{dot}{ext}" if dot else stem
 
         if extension in VIDEO_EXTENSIONS or options.format == SaveFormat.ORIGINAL:
@@ -568,6 +592,7 @@ class UploadManager:
         session: UploadSession,
         upload: Any,  # starlette UploadFile
         last_modified_ms: float | None,
+        ordinal: int | None = None,
     ) -> list[ReceivedFile]:
         """Store one uploaded file; returns one record per produced file."""
         name = sanitize_filename(upload.filename or "upload")
@@ -606,10 +631,14 @@ class UploadManager:
             taken_on, dated = await asyncio.to_thread(
                 photo_date, part, extension, last_modified_ms
             )
-            session.received_uploads += 1
+            if ordinal is None:
+                session.received_uploads += 1
             outputs, generated = self._plan_outputs(
-                name, extension, options, taken_on,
-                index=session.received_uploads,
+                name,
+                extension,
+                options,
+                taken_on,
+                index=ordinal or session.received_uploads,
             )
 
             converted: bytes | None = None
@@ -636,21 +665,54 @@ class UploadManager:
                 folder = destination
 
             async with self._finalize_lock:
+                if self.active_session() is not session:
+                    raise DeviceError(
+                        "expired", "Session ended before completion.", status_code=401
+                    )
                 folder.mkdir(parents=True, exist_ok=True)
                 records: list[ReceivedFile] = []
                 part_consumed = False
                 for output in outputs:
                     data = converted if output.converted else None
                     output_size = len(data) if data is not None else size
-                    final, skipped = self._resolve_collision(
-                        folder, output.name, output_size, underscore=generated
+                    expected = (
+                        hashlib.sha256(data).hexdigest()
+                        if data is not None
+                        else uploaded_sha256
+                    )
+                    final, skipped = await asyncio.to_thread(
+                        self._resolve_collision,
+                        folder,
+                        output.name,
+                        output_size,
+                        expected,
+                        underscore=generated,
                     )
                     if not skipped:
-                        if data is not None:
-                            final.write_bytes(data)
-                        else:
-                            os.replace(part, final)
-                            part_consumed = True
+                        stage = (
+                            part
+                            if data is None
+                            else folder / f".phonesync-{secrets.token_hex(12)}.part"
+                        )
+                        try:
+                            if data is not None:
+                                await asyncio.to_thread(stage.write_bytes, data)
+                            if await asyncio.to_thread(sha256_file, stage) != expected:
+                                raise DeviceError(
+                                    "upload_checksum_failed",
+                                    "Received data failed verification.",
+                                    status_code=500,
+                                )
+                            if self.active_session() is not session:
+                                raise DeviceError(
+                                    "expired", "Session expired.", status_code=401
+                                )
+                            publish(stage, final)
+                            if data is None:
+                                part_consumed = True
+                        finally:
+                            if data is not None:
+                                stage.unlink(missing_ok=True)
                         if dated:
                             stamp = taken_on.timestamp()
                             try:
@@ -658,31 +720,17 @@ class UploadManager:
                             except OSError:
                                 pass
                     if not output.converted:
-                        # Original file: verify saved bytes against the
-                        # streamed hash before marking it imported. A
-                        # skipped (same name+size) file is verified the
-                        # same way; a content mismatch is simply not
-                        # recorded. A JPG-only conversion is not recorded.
-                        saved_sha256 = await asyncio.to_thread(sha256_file, final)
-                        if saved_sha256 != uploaded_sha256:
-                            if not skipped:
-                                final.unlink(missing_ok=True)
-                                raise DeviceError(
-                                    "upload_checksum_failed",
-                                    "The received file did not verify and was removed.",
-                                    action="Send it again.",
-                                    status_code=500,
-                                )
-                        else:
-                            self.import_index.record(
-                                device_id=WIFI_DEVICE_ID,
-                                item_key=wifi_item_key(name, size),
-                                name=final.name,
-                                size=final.stat().st_size,
-                                sha256=saved_sha256,
-                                destination=str(final),
-                                source="wifi",
-                            )
+                        # Stage or matching destination was already hashed.
+                        # Publication does not copy or mutate the verified bytes.
+                        self.import_index.record(
+                            device_id=WIFI_DEVICE_ID,
+                            item_key=wifi_item_key(name, size),
+                            name=final.name,
+                            size=output_size,
+                            sha256=expected,
+                            destination=str(final),
+                            source="wifi",
+                        )
                     record = ReceivedFile(
                         name=final.name,
                         size=output_size,
@@ -697,7 +745,8 @@ class UploadManager:
                 session.extend()
                 logger.info(
                     "Wi-Fi received %d file(s), %d bytes",
-                    len(records), size,
+                    len(records),
+                    size,
                 )
                 return records
         except BaseException:
@@ -706,23 +755,38 @@ class UploadManager:
 
     @staticmethod
     def _resolve_collision(
-        destination: Path, name: str, size: int, *, underscore: bool = False
+        destination: Path,
+        name: str,
+        size: int,
+        digest: str,
+        *,
+        underscore: bool = False,
     ) -> tuple[Path, bool]:
         candidate = destination / name
         if not candidate.exists():
             return candidate, False
-        if candidate.is_file() and candidate.stat().st_size == size:
-            return candidate, True  # same name + size: already have it
+        if (
+            candidate.is_file()
+            and candidate.stat().st_size == size
+            and sha256_file(candidate) == digest
+        ):
+            return candidate, True
         stem, dot, ext = name.rpartition(".")
         for index in range(1, 10000):
             if underscore:
                 renamed_name = f"{stem}_{index}{dot}{ext}" if dot else f"{name}_{index}"
             else:
-                renamed_name = f"{stem} ({index}){dot}{ext}" if dot else f"{name} ({index})"
+                renamed_name = (
+                    f"{stem} ({index}){dot}{ext}" if dot else f"{name} ({index})"
+                )
             renamed = destination / renamed_name
             if not renamed.exists():
                 return renamed, False
-            if renamed.is_file() and renamed.stat().st_size == size:
+            if (
+                renamed.is_file()
+                and renamed.stat().st_size == size
+                and sha256_file(renamed) == digest
+            ):
                 return renamed, True
         raise DeviceError(
             "upload_name_conflict",

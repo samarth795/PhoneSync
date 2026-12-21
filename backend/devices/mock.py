@@ -49,7 +49,7 @@ class MockIOSProvider:
 
     async def list_media(self, device_id: str) -> list[MediaItem]:
         self._require(device_id)
-        now = datetime.now(timezone.utc).replace(microsecond=0)
+        now = datetime.now(timezone.utc).replace(hour=0,minute=0,second=0,microsecond=0)
         files: list[RawMediaFile] = []
         extensions = [".HEIC", ".JPG", ".PNG", ".HEIC", ".JPG"]
         import os
@@ -97,8 +97,8 @@ class MockIOSProvider:
     async def read_file(self, device_id: str, path: str) -> bytes:
         self._require(device_id)
         if "/Thumbnails/" in path:
-            return _mock_image(path, 400, 300)
-        return _mock_image(path, 1200, 900)
+            return await asyncio.to_thread(_mock_image,path, 400, 300)
+        return await asyncio.to_thread(_mock_image,path, 1200, 900)
 
     async def stream_file(
         self, device_id: str, path: str, offset: int, length: int

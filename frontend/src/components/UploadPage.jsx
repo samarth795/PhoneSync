@@ -22,7 +22,7 @@ import {
   useTransferRate,
 } from "../lib.js";
 
-function uploadOne(file, token, onProgress) {
+function uploadOne(file, token, ticket, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/upload/files");
@@ -51,6 +51,7 @@ function uploadOne(file, token, onProgress) {
       );
     const form = new FormData();
     form.append("file", file, file.name);
+    form.append("ticket", ticket);
     if (file.lastModified)
       form.append("last_modified", String(file.lastModified));
     xhr.send(form);
@@ -108,16 +109,46 @@ function FromComputer({ token, expire }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
+  const [progress, track] = useState(0);
+  const [retry, failed] = useState(null);
   const download = async (file) => {
+    track(0);
+    failed(null);
     setDownloadingId(file.id);
     setError(null);
     try {
-      const res = await fetch(
-        `/api/upload/share/${encodeURIComponent(file.id)}?token=${encodeURIComponent(token)}`,
-        { headers },
-      );
+      const path = "/api/upload/share/" + encodeURIComponent(file.id);
+      if (file.size > 24 * 1024 ** 2) {
+        // Hand large Range-capable downloads to Safari. No giant Blob allocation.
+        const a = document.createElement("a");
+        a.href = path + "?token=" + encodeURIComponent(token);
+        a.download = file.name;
+        a.rel = "noreferrer";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setError(
+          "Check browser Downloads for progress. Tap Save again to retry.",
+        );
+        return;
+      }
+      const res = await fetch(path, { headers });
       if (!res.ok) throw new Error(`Download failed (${res.status})`);
-      const blob = await res.blob();
+      const reader = res.body.getReader(),
+        chunks = [];
+      let bytes = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.length;
+        chunks.push(value);
+        track(Math.round((100 * bytes) / file.size));
+      }
+      if (bytes !== file.size)
+        throw new Error(
+          "Incomplete download. Retry while the phone is connected.",
+        );
+      const blob = new Blob(chunks, { type: file.type });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
@@ -127,6 +158,7 @@ function FromComputer({ token, expire }) {
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 4000);
     } catch (err) {
+      failed(file.id);
       setError(err.message);
     } finally {
       setDownloadingId(null);
@@ -191,14 +223,14 @@ function FromComputer({ token, expire }) {
                 </span>
                 {file.size !== null && (
                   <span className="block text-[12px] text-neutral-500 tabular-nums">
-                    {formatBytes(file.size)}
+                    {formatBytes(file.size)} · {file.type}
                   </span>
                 )}
               </span>
               <button
                 type="button"
                 onClick={() => download(file)}
-                disabled={downloadingId === file.id}
+                disabled={!!downloadingId}
                 aria-label={`Download ${file.name}`}
                 className="flex shrink-0 items-center gap-1.5 rounded-full bg-[#0a84ff] px-4 py-2 text-[13.5px] font-semibold text-white shadow-[0_6px_18px_rgba(10,132,255,0.4)] transition hover:bg-[#0077ed] focus-visible:ring-2 focus-visible:ring-[#0a84ff] disabled:opacity-60"
               >
@@ -207,7 +239,11 @@ function FromComputer({ token, expire }) {
                 ) : (
                   <Download size={15} />
                 )}
-                Save
+                {downloadingId === file.id
+                  ? progress + "%"
+                  : retry === file.id
+                    ? "Retry"
+                    : "Save"}
               </button>
             </li>
           ))}
@@ -300,7 +336,14 @@ export default function UploadPage() {
   const [checking, setChecking] = useState(Boolean(params.get("token")));
   const [items, setItems] = useState([]); // {id,file,url,progress,state,error}
   const [sending, setSending] = useState(false);
-  const [doneCount, setDoneCount] = useState(0);
+  const tickets = useRef(new Map());
+  const [queueError, queueFail] = useState("");
+  const [clock, tick] = useState(Date.now());
+  useEffect(() => {
+    if (!info) return;
+    const timer = setInterval(() => tick(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [info]);
   const inputRef = useRef(null);
 
   const verify = async (credential) => {
@@ -313,6 +356,7 @@ export default function UploadPage() {
       const data = await res.json().catch(() => null);
       if (!res.ok)
         throw new Error(data?.error?.message || "That code did not work.");
+      tickets.current.clear();
       setToken(credential);
       setInfo(data);
     } catch (err) {
@@ -369,6 +413,38 @@ export default function UploadPage() {
   const sendAll = async () => {
     setSending(true);
     const queue = items.filter((i) => i.state !== "done");
+    queueFail("");
+    const unplanned = queue.filter((i) => !tickets.current.has(i.id));
+    if (unplanned.length)
+      try {
+        const response = await fetch("/api/upload/plan", {
+          method: "POST",
+          headers: {
+            "X-Upload-Token": token,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            files: unplanned.map(({ file }) => ({
+              name: file.name,
+              size: file.size,
+              modified: file.lastModified,
+            })),
+          }),
+        });
+        const result = await response.json();
+        if (!response.ok)
+          throw new Error(
+            result?.error?.message ||
+              "Could not prepare these files. Check sizes and session.",
+          );
+        unplanned.forEach((i, n) =>
+          tickets.current.set(i.id, result.tickets[n]),
+        );
+      } catch (e) {
+        queueFail(e.message);
+        setSending(false);
+        return;
+      }
     let index = 0;
     const worker = async () => {
       while (index < queue.length) {
@@ -380,19 +456,30 @@ export default function UploadPage() {
           ),
         );
         try {
-          await uploadOne(item.file, token, (ratio) =>
-            setItems((prev) =>
-              prev.map((i) =>
-                i.id === item.id ? { ...i, progress: ratio } : i,
+          const received = await uploadOne(
+            item.file,
+            token,
+            tickets.current.get(item.id),
+            (ratio) =>
+              setItems((prev) =>
+                prev.map((i) =>
+                  i.id === item.id ? { ...i, progress: ratio } : i,
+                ),
               ),
-            ),
           );
           setItems((prev) =>
             prev.map((i) =>
-              i.id === item.id ? { ...i, state: "done", progress: 1 } : i,
+              i.id === item.id
+                ? {
+                    ...i,
+                    state: "done",
+                    skipped: received.skipped,
+                    progress: 1,
+                  }
+                : i,
             ),
           );
-          setDoneCount((c) => c + 1);
+          tickets.current.delete(item.id);
         } catch (err) {
           setItems((prev) =>
             prev.map((i) =>
@@ -406,6 +493,12 @@ export default function UploadPage() {
     };
     await Promise.all([worker(), worker()]);
     setSending(false);
+    fetch("/api/upload/session-info", { headers: { "X-Upload-Token": token } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data) setInfo(data);
+      })
+      .catch(() => {});
   };
 
   const sendMore = () => {
@@ -455,6 +548,22 @@ export default function UploadPage() {
             />
           )}
         </div>{" "}
+        {info && (
+          <p className="path">
+            Session ·{" "}
+            {Math.max(
+              0,
+              Math.ceil((Date.parse(info.expires_at) - clock) / 60000),
+            )}{" "}
+            min remaining
+          </p>
+        )}
+        {info?.remaining?.length > 0 && (
+          <p className="path" role="status">
+            Reselect only these unfinished uploads · {info.remaining.join(", ")}
+          </p>
+        )}
+        {queueError && <p role="alert">{queueError}</p>}
         <div id="photos" />
         {checking ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 py-20 text-neutral-500">
@@ -500,7 +609,7 @@ export default function UploadPage() {
               Connect
             </button>
           </section>
-        ) : finished && succeeded > 0 ? (
+        ) : finished && succeeded === items.length ? (
           <section className="glass rise-in mt-8 flex flex-col items-center rounded-[28px] p-8 text-center">
             <CheckCircle2
               size={56}
@@ -511,7 +620,8 @@ export default function UploadPage() {
               {succeeded} {succeeded === 1 ? "file" : "files"} sent
             </h2>
             <p className="mt-1.5 text-[14.5px] text-neutral-500 dark:text-neutral-400">
-              They are now in “{info.destination_name}” on {info.computer_name}.
+              {items.filter((i) => i.skipped).length} already present. Files are
+              in “{info.destination_name}” on {info.computer_name}.
               {items.some((i) => i.state === "error") &&
                 " Some files failed — check the list below and retry."}
             </p>
@@ -610,7 +720,16 @@ export default function UploadPage() {
                 </div>
 
                 <p className="mt-4 text-center text-[13.5px] font-medium text-neutral-500 tabular-nums dark:text-neutral-400">
-                  {items.length} selected · {formatBytes(totalBytes)}
+                  {succeeded} done · {items.filter((i) => i.skipped).length}{" "}
+                  skipped · {items.filter((i) => i.state === "error").length}{" "}
+                  failed ·{items.length} selected · {formatBytes(totalBytes)}
+                  {items
+                    .filter((i) => i.state === "sending")
+                    .map((i) => (
+                      <span className="path block" key={i.id}>
+                        {i.file.name} · {Math.round(i.progress * 100)}%
+                      </span>
+                    ))}
                   {sending && ` · ${Math.round(overall * 100)}% sent`}
                   {sending && rateLabel && (
                     <span className="font-semibold text-[#0a84ff]">
@@ -649,8 +768,8 @@ export default function UploadPage() {
                 </button>
                 {!sending && items.some((i) => i.state === "error") && (
                   <p className="mt-3 flex items-center justify-center gap-1.5 text-[13px] text-neutral-500">
-                    <Trash2 size={14} /> Remove failed files or tap Upload to
-                    retry them.
+                    <Trash2 size={14} /> {items.find((i) => i.error)?.error} Tap
+                    Upload to retry unfinished files.
                   </p>
                 )}
               </>

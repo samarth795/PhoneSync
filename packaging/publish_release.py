@@ -37,8 +37,8 @@ BUNDLES = [
 SITE_FILES = [
     ("index.html", "text/html; charset=utf-8"),
     ("icon.svg", "image/svg+xml"),
-    ("screenshot.jpg", "image/jpeg"),
-    ("screenshot-wifi.jpg", "image/jpeg"),
+    ("dashboard.webp", "image/webp"),
+    ("seasons.webp", "image/webp"),
 ]
 
 

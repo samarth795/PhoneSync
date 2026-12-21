@@ -41,7 +41,16 @@ class RingBufferHandler(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
-            self._lines.append(scrub_home(self.format(record)))
+            if os.getenv("PHONESYNC_MOCK") == "1":
+                self._lines.append(scrub_home(self.format(record)))
+            else:
+                # Never copy exception text, request URLs or file paths.
+                category = record.name.split(".")[0]
+                if category not in {"backend", "uvicorn", "pymobiledevice3", "asyncio"}:
+                    category = "runtime"
+                self._lines.append(
+                    f"{record.levelname} · {category} · {int(record.created)}"
+                )
         except Exception:
             pass  # diagnostics must never break the app
 
@@ -103,6 +112,24 @@ def diagnostics_payload(
     # Environment sanity without leaking values: mock mode is already
     # visible in /api/health, and support needs to know it.
     payload["mock_mode"] = os.getenv("PHONESYNC_MOCK", "").strip().lower() in {
-        "1", "true", "yes", "on",
+        "1",
+        "true",
+        "yes",
+        "on",
     }
+    if not payload["mock_mode"]:
+        payload["devices"] = [
+            {"id": f"Device {n}", "status": d["status"]}
+            for n, d in enumerate(devices, 1)
+        ]
+        payload["library_counts"] = {
+            f"Device {n}": library_counts[d["id"]]
+            for n, d in enumerate(devices, 1)
+            if d["id"] in library_counts
+        }
+        payload["destination"] = "Configured" if destination else "Unset"
+        if device_error:
+            payload["device_error"] = {
+                "message": "USB scan failed. Check trust and unlock. On Windows install Apple Devices."
+            }
     return payload

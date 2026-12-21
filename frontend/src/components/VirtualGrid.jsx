@@ -13,7 +13,7 @@ import { thumbUrl } from "../lib.js";
 
 const HEADER_HEIGHT = 52;
 const GAP = 10;
-const OVERSCAN_PX = 420;
+const OVERSCAN_PX = 300;
 
 const Tile = memo(function Tile({
   deviceId,
@@ -254,7 +254,10 @@ export default function VirtualGrid({
               className="absolute right-6 left-6 flex items-baseline gap-2.5 pt-4"
               style={{ top: row.y, height: row.height }}
             >
-              <h2 className="text-[19px] font-bold tracking-tight text-neutral-900 dark:text-white">
+              <h2
+                title={row.label}
+                className="truncate text-[19px] font-bold tracking-tight text-neutral-900 dark:text-white"
+              >
                 {row.label}
               </h2>
               <span className="text-[13px] font-medium text-neutral-500 dark:text-neutral-400">
@@ -270,7 +273,7 @@ export default function VirtualGrid({
                   {row.items.every((item) => selectedIds?.has(item.id))
                     ? "Deselect"
                     : "Select"}{" "}
-                  {row.label}
+                  <span className="hidden lg:inline">{row.label}</span>
                 </button>
               )}
             </div>

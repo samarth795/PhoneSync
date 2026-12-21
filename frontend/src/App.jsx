@@ -1,5 +1,4 @@
 import {
-  Activity,
   Albums,
   Cleanup,
   Collections,
@@ -46,6 +45,10 @@ import {
   X,
 } from "lucide-react";
 import VirtualGrid from "./components/VirtualGrid.jsx";
+import Notices from "./components/Notices";
+import { tell } from "./actions";
+const TransferCenter = lazy(() => import("./components/TransferCenter"));
+const SendDialog = lazy(() => import("./components/SendDialog"));
 const Preview = lazy(() => import("./components/Preview.jsx"));
 const SaveDialog = lazy(() => import("./components/SaveDialog.jsx"));
 const WifiUpload = lazy(() => import("./components/WifiUpload.jsx"));
@@ -162,20 +165,24 @@ function EmptyState({ device, pairing, onPair, error }) {
             ? "Trust this computer"
             : device?.status === "locked"
               ? "Unlock your iPhone"
-              : error
-                ? "USB check failed"
-                : "Connect your iPhone"}
+              : device?.status === "unavailable"
+                ? "iPhone unavailable"
+                : error
+                  ? "USB check failed"
+                  : "Connect your iPhone"}
         </h2>
         {error ? (
           <div
             role="alert"
             className="mt-4 w-full rounded-[18px] border border-amber-500/30 bg-amber-500/10 px-4 py-3.5 text-left text-[14px] leading-relaxed text-amber-900 dark:text-amber-100"
           >
-            <p className="font-semibold">PhoneSync could not check for a USB iPhone.</p>
+            <p className="font-semibold">
+              PhoneSync could not check for a USB iPhone.
+            </p>
             <p className="mt-1">{error}</p>
             <p className="mt-2 text-amber-800/80 dark:text-amber-100/75">
-              On Windows, keep Apple Devices installed, unlock the iPhone,
-              tap Trust if asked, then replug the cable.
+              On Windows, keep Apple Devices installed, unlock the iPhone, tap
+              Trust if asked, then replug the cable.
             </p>
           </div>
         ) : (
@@ -244,8 +251,35 @@ export default function App() {
     () => read(key, [{ name: "Favourites", ids: [] }]),
     [key, revision],
   );
+  const [sharing, send] = useState(null);
+  const [pairItems, setPair] = useState(null);
+  const [scanKind, kind] = useState("exact");
+  const [signals, setSignals] = useState({});
+  const currentState = useRef();
+  currentState.current = {
+    key,
+    selectedIds,
+    view,
+    query,
+    mediaFilter,
+    yearFilter,
+    newOnly,
+    advanced,
+    selectionMode,
+  };
   const change = (list) => {
-    if (write(key, list)) revise((n) => n + 1);
+    if (write(key, list)) {
+      revise((n) => n + 1);
+      tell("Local collection updated", "collection", () => {
+        if (
+          JSON.stringify(read(key, [])) !== JSON.stringify(list) ||
+          !write(key, books)
+        )
+          throw new Error("The collection changed. Could not undo.");
+        setActive(active);
+        revise((n) => n + 1);
+      });
+    }
   };
   const bookProps = { books, active, setActive, change };
   const members = useMemo(
@@ -256,6 +290,14 @@ export default function App() {
   const [review, setReview] = useState(false);
   const [duplicates, setDuplicates] = useState(null);
   const [seed, shuffle] = useState(0);
+  const [recoveries, pending] = useState(0);
+  useEffect(() => {
+    api("/api/transfers")
+      .then((jobs) =>
+        pending(jobs.filter((j) => j.remaining && !j.progress).length),
+      )
+      .catch(() => {});
+  }, [view, saveItems]);
   const [off, turnOff] = useState(false);
   const [menu, setMenu] = useState(false);
   const deferred = useDeferredValue(query);
@@ -295,6 +337,7 @@ export default function App() {
       );
       if (ticket !== sequence.current) return;
       setDuplicates(null);
+      setSignals({});
       setMetadata({});
       setReview(false);
       setItems(page.items);
@@ -352,8 +395,11 @@ export default function App() {
     ) {
       if (!connected) sequence.current++;
       setSaveItems(null);
+      send(null);
+      setPair(null);
       setCompare(false);
       setDuplicates(null);
+      setSignals({});
       setMetadata({});
       loadedForRef.current = null;
       setItems([]);
@@ -515,7 +561,13 @@ export default function App() {
       const ids = new Set(visibleItems.map((i) => i.id));
       return duplicates
         .map((g, i) => ({
-          label: "Match " + (i + 1) + " · " + formatBytes(bytes(g[0])),
+          label:
+            scanKind === "soft"
+              ? "Possible blur"
+              : (scanKind === "similar" ? "Similar " : "Match ") +
+                (i + 1) +
+                " · " +
+                formatBytes(bytes(g[0])),
           items: g.filter((i) => ids.has(i.id)),
         }))
         .filter((g) => g.items.length);
@@ -532,7 +584,7 @@ export default function App() {
           },
         ]
       : groupByDate(visibleItems);
-  }, [visibleItems, view, duplicates, review]);
+  }, [visibleItems, view, duplicates, review, scanKind]);
   useEffect(() => {
     lastClickedRef.current = null;
   }, [visibleItems]);
@@ -576,7 +628,13 @@ export default function App() {
   useEffect(() => {
     if (!selectionMode) return;
     const onKey = (e) => {
-      if (e.key === "Escape" && !compare && previewIndex === null && !saveItems)
+      if (
+        !document.querySelector('[role="dialog"]') &&
+        e.key === "Escape" &&
+        !compare &&
+        previewIndex === null &&
+        !saveItems
+      )
         exitSelection();
     };
     window.addEventListener("keydown", onKey);
@@ -698,6 +756,7 @@ export default function App() {
     );
   return (
     <div className="mesh-bg flex h-full text-neutral-900 dark:text-white">
+      <Notices />
       {/* Sidebar */}
       <aside
         data-open={menu}
@@ -739,13 +798,15 @@ export default function App() {
           {NAV.map(({ id, label, icon: Icon }) => {
             const active = view === id && !album;
             const count =
-              id === "photos"
-                ? counts.photos
-                : id === "videos"
-                  ? counts.videos
-                  : id === "albums"
-                    ? albums.length
-                    : null;
+              id === "activity" && recoveries
+                ? recoveries
+                : id === "photos"
+                  ? counts.photos
+                  : id === "videos"
+                    ? counts.videos
+                    : id === "albums"
+                      ? albums.length
+                      : null;
             return (
               <button
                 key={id}
@@ -1001,10 +1062,29 @@ export default function App() {
             {(mediaFilter !== "all" ||
               yearFilter !== "all" ||
               query ||
-              newOnly) && (
+              newOnly ||
+              Object.keys(advanced).length > 0) && (
               <button
                 type="button"
                 onClick={() => {
+                  tell("Filters cleared", "filters", () => {
+                    const s = currentState.current;
+                    if (
+                      s.view !== view ||
+                      s.query ||
+                      s.mediaFilter !== "all" ||
+                      s.yearFilter !== "all" ||
+                      s.newOnly ||
+                      Object.keys(s.advanced).length
+                    )
+                      throw new Error("Filters changed since clearing.");
+                    setQuery(query);
+                    setMediaFilter(mediaFilter);
+                    setYearFilter(yearFilter);
+                    setNewOnly(newOnly);
+                    setAdvanced(advanced);
+                  });
+                  setAdvanced({});
                   setMediaFilter("all");
                   setYearFilter("all");
                   setQuery("");
@@ -1033,10 +1113,26 @@ export default function App() {
             }}
           />
         )}
-        {showGrid && view === "collections" && <Collections {...bookProps} />}
+        {showGrid && view === "collections" && (
+          <Collections {...bookProps} library={items} />
+        )}
         {showGrid && view === "cleanup" && (
           <Cleanup
-            {...{ items, duplicates, setDuplicates, review, setReview }}
+            {...{
+              items,
+              duplicates,
+              setDuplicates,
+              review,
+              setReview,
+              scanKind,
+              kind,
+              signals,
+              setSignals,
+            }}
+            suggest={(ids) => {
+              setSelectionMode(true);
+              setSelectedIds(new Set(ids));
+            }}
             selected={selectedIds}
             visible={visibleItems}
             deviceId={device.id}
@@ -1052,6 +1148,11 @@ export default function App() {
           />
         ) : view === "wifi" ? (
           <WifiUpload />
+        ) : view === "activity" ? (
+          <TransferCenter
+            go={go}
+            refresh={() => device && loadImportIndex(device.id)}
+          />
         ) : !connected || loadError ? (
           <EmptyState
             device={device}
@@ -1062,9 +1163,7 @@ export default function App() {
         ) : loading ? (
           <SkeletonGrid />
         ) : view === "device" ? (
-          <Insights {...{ items, counts, newCount, go }} />
-        ) : view === "activity" ? (
-          <Activity deviceId={device.id} items={items} retry={setSaveItems} />
+          <Insights {...{ items, counts, newCount, go }} pair={setPair} />
         ) : view === "albums" ? (
           <Albums
             deviceId={device.id}
@@ -1117,6 +1216,9 @@ export default function App() {
           aria-label="Selection actions"
         >
           <Collections {...bookProps} selection={selectedItems} />
+          <button className="send-action" onClick={() => send(selectedItems)}>
+            Send to phone
+          </button>
           {selectedItems.length === 2 && (
             <button onClick={() => setCompare(true)}>Compare</button>
           )}
@@ -1128,7 +1230,20 @@ export default function App() {
           </p>
           <button
             type="button"
-            onClick={() => setSelectedIds(new Set())}
+            onClick={() => {
+              setSelectedIds(new Set());
+              tell("Selection cleared", "selection", () => {
+                const s = currentState.current;
+                if (
+                  !s.selectionMode ||
+                  s.key !== key ||
+                  s.view !== view ||
+                  s.selectedIds.size
+                )
+                  throw new Error("Selection changed. Undo unavailable.");
+                setSelectedIds(selectedIds);
+              });
+            }}
             aria-label="Clear selection"
             className="flex h-9 w-9 items-center justify-center rounded-full bg-black/[0.05] transition hover:bg-black/[0.1] focus-visible:ring-2 focus-visible:ring-[#0a84ff] dark:bg-white/[0.1]"
           >
@@ -1163,7 +1278,7 @@ export default function App() {
                 [
                   "1",
                   "Plug in your iPhone",
-                  "Install Apple Devices on Windows. Use a USB cable, unlock the phone, tap Trust. Your whole library appears as a grid.",
+                  "Install Apple Devices on Windows. Use a USB cable, unlock the phone, tap Trust. Local DCIM files appear in the grid. iCloud-only items may be unavailable.",
                 ],
                 [
                   "2",
@@ -1205,14 +1320,21 @@ export default function App() {
         </div>
       )}
 
-      {compare && device && (
+      {sharing && device && (
+        <SendDialog device={device} items={sharing} close={() => send(null)} />
+      )}
+      {(compare || pairItems) && device && (
         <Compare
-          items={selectedItems}
+          items={pairItems || selectedItems}
+          signals={signals}
           deviceId={device.id}
-          close={() => setCompare(false)}
+          close={() => {
+            setCompare(false);
+            setPair(null);
+          }}
         />
       )}
-      {previewIndex !== null && device && !saveItems && (
+      {previewIndex !== null && device && !saveItems && !sharing && (
         <Preview
           books={books}
           change={change}
@@ -1223,6 +1345,7 @@ export default function App() {
           index={previewIndex}
           onClose={() => setPreviewIndex(null)}
           onNavigate={setPreviewIndex}
+          onSend={(item) => send([item])}
           onSave={(item) => setSaveItems([item])}
         />
       )}

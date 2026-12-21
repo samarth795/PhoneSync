@@ -7,19 +7,11 @@ saving selected photos/videos to a folder — over USB, or cable-free over
 Wi-Fi with a QR code. **Photos never leave your devices**: no account, no
 cloud upload.
 
-**Version 1.0 — complete product.** USB detection, Trust pairing, DCIM
-listing and the photo grid are verified on a real iPhone 16 Pro Max with a
-14,238-item library; multi-select saving is verified on-device. Wi-Fi QR
-upload, full settings, EXIF info, onboarding and a Liquid Glass redesign
-complete the v1. Windows/macOS installers are built by GitHub Actions
-(see Download). Android is planned behind the same interface.
-
 ## Download (Windows / Mac app)
 
-Grab the latest build from
-[GitHub Releases](https://github.com/samarth795/PhoneSync/releases):
-`PhoneSync-Windows.zip`, `PhoneSync-macOS.dmg` (Apple Silicon) or the Intel
-macOS zip. Early builds are **unsigned**, so expect a first-open warning:
+[Download PhoneSync](https://getphonesync.pages.dev/) for Windows x64 or Apple Silicon.
+The public downloads are v1.1.1. See [the development build report](REVIEW.md)
+for changes awaiting native testing.
 
 - **Windows:** also install Apple's free **Apple Devices** app (or iTunes)
   from the Microsoft Store for USB. SmartScreen: *More info → Run anyway*.
@@ -30,8 +22,7 @@ macOS zip. Early builds are **unsigned**, so expect a first-open warning:
 Double-clicking the app starts the local server and opens PhoneSync in your
 browser. Keep it running while you use it; quit to stop. Settings live in
 `%APPDATA%\PhoneSync` (Windows) or `~/Library/Application Support/PhoneSync`
-(macOS). Code-signing/notarization steps are documented in
-`packaging/SIGNING.md`.
+(macOS). No paid signing account is required.
 
 ## Features
 

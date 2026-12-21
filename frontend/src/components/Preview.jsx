@@ -20,6 +20,7 @@ export default function Preview({
   index,
   onClose,
   onNavigate,
+  onSend,
   onSave,
   books,
   change,
@@ -185,6 +186,9 @@ export default function Preview({
               ? "Could not copy the file path"
               : ""}
         </span>
+        <button className="send-action" onClick={() => onSend(item)}>
+          Send to phone
+        </button>
         {onSave && (
           <button
             type="button"

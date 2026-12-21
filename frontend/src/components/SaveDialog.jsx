@@ -149,13 +149,63 @@ export default function SaveDialog({ deviceId, items, onClose, onDone }) {
     }
   };
 
+  const [plan, preview] = useState(null);
+  const [checking, check] = useState(false);
+  const [page, move] = useState(0);
+  const payload = useMemo(
+    () => ({
+      item_ids: items.map((i) => i.id),
+      destination: destination.trim(),
+      structure,
+      format,
+      live_photo: livePhoto,
+      skip_existing: skipExisting,
+      delete_after: deleteAfter,
+      filename_template: template.trim() || DEFAULT_TEMPLATE,
+    }),
+    [
+      items,
+      destination,
+      structure,
+      format,
+      livePhoto,
+      skipExisting,
+      deleteAfter,
+      template,
+    ],
+  );
+  useEffect(() => {
+    preview(null);
+    move(0);
+    setDeleteConfirmed(false);
+  }, [payload]);
+  const rehearse = async () => {
+    setError(null);
+    check(true);
+    try {
+      const data = await api(
+        "/api/devices/" + encodeURIComponent(deviceId) + "/rehearse",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        },
+      );
+      preview({ ...data, payload });
+      move(0);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      check(false);
+    }
+  };
   const start = async () => {
     setError(null);
     if (!destination.trim()) {
       setError("Choose a destination folder first.");
       return;
     }
-    if (deleteAfter && !deleteConfirmed) {
+    if (deleteAfter && (!deleteConfirmed || plan?.payload !== payload)) {
       setError("Confirm the delete-from-iPhone warning below, or turn it off.");
       return;
     }
@@ -165,17 +215,7 @@ export default function SaveDialog({ deviceId, items, onClose, onDone }) {
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            item_ids: items.map((i) => i.id),
-            destination: destination.trim(),
-            structure,
-            format,
-            live_photo: livePhoto,
-            skip_existing: skipExisting,
-            delete_after: deleteAfter,
-            template: template.trim() || DEFAULT_TEMPLATE,
-            filename_template: template.trim() || DEFAULT_TEMPLATE,
-          }),
+          body: JSON.stringify(payload),
         },
       );
       const started = Date.now();
@@ -188,6 +228,7 @@ export default function SaveDialog({ deviceId, items, onClose, onDone }) {
           if (progress.state !== "running") {
             clearInterval(pollRef.current);
             setPhase("done");
+            setError(null);
             const key = "jobs:" + deviceId;
             const {
               job_id,
@@ -468,7 +509,53 @@ export default function SaveDialog({ deviceId, items, onClose, onDone }) {
                 }}
                 danger
               />
-              {deleteAfter && (
+              <div className="row mt-3">
+                <button type="button" disabled={checking} onClick={rehearse}>
+                  {checking ? "Checking…" : "Rehearse transfer"}
+                </button>
+                <button type="button" onClick={openFolder}>
+                  Open folder
+                </button>
+              </div>
+              {deleteAfter && !plan && (
+                <p role="alert">
+                  Rehearse the transfer and review the source list before
+                  confirming deletion.
+                </p>
+              )}
+              {plan?.payload === payload && (
+                <section className="rehearsal">
+                  <b>
+                    {plan.files.length} outputs · {formatBytes(plan.estimated)}{" "}
+                    estimated ·{" "}
+                    {plan.free == null
+                      ? "Free space unknown"
+                      : formatBytes(plan.free) + " free"}
+                  </b>
+                  <p>
+                    {plan.warning} Names and skips are rechecked when saving.{" "}
+                    {deleteAfter &&
+                      "Only listed sources with verified saves are eligible for permanent removal. A JPG alone loses original data."}
+                  </p>
+                  <ol start={page + 1}>
+                    {plan.files.slice(page, page + 20).map((file, i) => (
+                      <li key={i}>
+                        <strong>{file.action}</strong> · {file.source}
+                        <br />→ {file.path}
+                      </li>
+                    ))}
+                  </ol>
+                  <div className="row">
+                    {page > 0 && (
+                      <button onClick={() => move(page - 20)}>Previous</button>
+                    )}
+                    {page + 20 < plan.files.length && (
+                      <button onClick={() => move(page + 20)}>Next 20</button>
+                    )}
+                  </div>
+                </section>
+              )}
+              {deleteAfter && plan?.payload === payload && (
                 <label className="mt-3 flex cursor-pointer items-start gap-2.5 text-[13px] font-medium text-red-700 dark:text-red-300">
                   <input
                     type="checkbox"
@@ -504,6 +591,11 @@ export default function SaveDialog({ deviceId, items, onClose, onDone }) {
               </button>
               <button
                 type="button"
+                disabled={
+                  checking ||
+                  (deleteAfter &&
+                    (!deleteConfirmed || plan?.payload !== payload))
+                }
                 onClick={start}
                 className="flex flex-[2] items-center justify-center gap-2 rounded-full bg-[#0a84ff] py-3 text-[15px] font-semibold text-white shadow-[0_8px_24px_rgba(10,132,255,0.4)] transition hover:bg-[#0077ed] focus-visible:ring-2 focus-visible:ring-[#0a84ff] focus-visible:ring-offset-2"
               >
@@ -548,6 +640,12 @@ export default function SaveDialog({ deviceId, items, onClose, onDone }) {
                   {job.current_name || "Preparing…"}
                 </p>
                 <p className="mt-0.5 text-[13px] text-neutral-500 tabular-nums dark:text-neutral-400">
+                  <progress
+                    className="block"
+                    aria-label="Current file"
+                    max={job.file_total || 1}
+                    value={job.file_bytes || 0}
+                  />
                   {job.done.toLocaleString()} of {job.total.toLocaleString()}{" "}
                   items · {formatBytes(job.bytes_done)} of{" "}
                   {formatBytes(job.bytes_total)}
@@ -602,6 +700,12 @@ export default function SaveDialog({ deviceId, items, onClose, onDone }) {
                 }
               />
               <p className="text-[15px] leading-snug">
+                {(job.failed > 0 || job.state === "cancelled") && (
+                  <span className="block">
+                    Resume unfinished files in Activity. Originals stay on the
+                    phone during retries.
+                  </span>
+                )}
                 <strong>{job.saved.toLocaleString()} saved</strong>
                 {job.skipped > 0 && (
                   <>, {job.skipped.toLocaleString()} skipped (already there)</>
