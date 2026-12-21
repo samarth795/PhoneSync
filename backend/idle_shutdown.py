@@ -1,4 +1,4 @@
-"""Only desktop tabs arm the idle timer. The port bind elects one server."""
+"""Only desktop tabs renew the startup grace period. The port bind elects one server."""
 import asyncio
 import socket
 import time
@@ -7,20 +7,27 @@ import webbrowser
 
 
 class Desktop:
-    def __init__(self):
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.enabled = True
         self.last = None
         self.stop = False
         self.busy = 0
 
     def beat(self):
-        self.last = time.monotonic()
+        self.last = self.clock()
 
     def expired(self):
-        return self.last is not None and time.monotonic() - self.last >= 120
+        return self.last is not None and self.clock() - self.last >= 120
 
-    async def watch(self, server, saving):
+    def should_stop(self, protected):
+        return self.stop or (
+            self.enabled and self.expired() and not self.busy and not protected()
+        )
+
+    async def watch(self, server, protected):
         while not server.should_exit:
-            if self.stop or (self.expired() and not self.busy and not saving()):
+            if self.should_stop(protected):
                 server.should_exit = True
                 return
             await asyncio.sleep(1)
@@ -29,7 +36,7 @@ class Desktop:
 desktop = Desktop()
 
 
-def serve(app, settings, saving, ready=None):
+def serve(app, settings, protected, ready=None):
     import uvicorn
 
     with socket.socket() as sock:
@@ -57,7 +64,8 @@ def serve(app, settings, saving, ready=None):
         ))
 
         async def run():
-            watcher = asyncio.create_task(desktop.watch(server, saving))
+            desktop.beat()
+            watcher = asyncio.create_task(desktop.watch(server, protected))
             try:
                 await server.serve(sockets=[sock])
             finally:

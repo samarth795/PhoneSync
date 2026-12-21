@@ -647,3 +647,31 @@ meter::-webkit-meter-optimum-value {
 .dark .side .text-neutral-400 {
   color: #bbc4d1;
 }
+button.power {
+  background: #b42331;
+  border-radius: 14px;
+  color: white;
+  margin-bottom: 8px;
+  min-height: 44px;
+}
+button.power:hover {
+  background: #941a26;
+}
+.folder-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.folder-actions input {
+  flex-basis: 100%;
+  width: 100%;
+}
+.folder-actions button {
+  min-height: 44px;
+  justify-content: center;
+  flex: 1 1 155px;
+}
+.folder-actions button:first-of-type {
+  background: #065bc4;
+  color: white;
+}

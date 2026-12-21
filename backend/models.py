@@ -157,6 +157,7 @@ class SaveJobProgress(BaseModel):
 
 
 class AppSettings(BaseModel):
+    auto_shutdown: bool = True
     destination: str
     suggested_destination: str
     structure: SaveStructure = SaveStructure.FLAT
@@ -170,6 +171,7 @@ class AppSettings(BaseModel):
 
 
 class SettingsUpdate(BaseModel):
+    auto_shutdown: bool | None = None
     destination: str | None = None
     structure: SaveStructure | None = None
     format: SaveFormat | None = None

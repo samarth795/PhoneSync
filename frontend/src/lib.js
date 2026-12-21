@@ -276,6 +276,8 @@ export function normalizeTextEntries(data) {
   const single = asEntry(data, data.from_phone);
   if (single) entries.push(single);
   for (const [key, fromPhone] of [
+    ["phone", true],
+    ["desktop", false],
     ["from_phone_text", true],
     ["latest_from_phone", true],
     ["from_computer_text", false],

@@ -18,6 +18,7 @@ naming option says.
 
 from __future__ import annotations
 
+from collections import deque
 import asyncio
 import hashlib
 import hmac
@@ -297,6 +298,10 @@ class UploadManager:
         self.share = ShareStore()
         self._session: UploadSession | None = None
         self._failures: dict[str, list[float]] = {}
+        # Recognize recently retired credentials without retaining usable tokens.
+        self._retired = deque(maxlen=128)
+        self._retirement_key = secrets.token_bytes(32)
+        self._code_gates: dict[str, asyncio.Lock] = {}
         self._lockouts: dict[str, float] = {}
         self._finalize_lock = asyncio.Lock()
 
@@ -345,8 +350,10 @@ class UploadManager:
         # One active session: creating a new one revokes the old token
         # and clears anything shared under it.
         self.share.clear()
+        self._retire()
         self._failures.clear()
         self._lockouts.clear()
+        self._code_gates.clear()
         self._session = UploadSession(
             token=secrets.token_urlsafe(16),  # 128-bit
             short_code=f"{secrets.randbelow(1_000_000):06d}",
@@ -362,7 +369,16 @@ class UploadManager:
         logger.info("Wi-Fi upload session started")
         return self._session
 
+    def _fingerprint(self, credential: str) -> bytes:
+        return hmac.digest(self._retirement_key, credential.encode(), "sha256")
+
+    def _retire(self) -> None:
+        if self._session:
+            for value in (self._session.short_code, self._session.token):
+                self._retired.append(self._fingerprint(value))
+
     def revoke(self) -> bool:
+        self._retire()
         existed = self._session is not None
         self._session = None
         self.share.clear()
@@ -438,16 +454,22 @@ class UploadManager:
 
     # -- phone-facing auth ---------------------------------------------------
 
+    async def pace_code(self, credential: str | None, client_ip: str) -> None:
+        """Serialize six-digit checks during cooldown, before testing validity.
+
+        A correct code must still work, so 429 responses alone would not
+        constrain the rate at which codes could be tested.
+        """
+        if not credential or len(credential) != 6 or not credential.isdecimal():
+            return
+        if self._lockouts.get(client_ip, 0) > time.monotonic():
+            gate = self._code_gates.setdefault(client_ip, asyncio.Lock())
+            async with gate:
+                if self._lockouts.get(client_ip, 0) > time.monotonic():
+                    await asyncio.sleep(1)
+
     def validate(self, credential: str | None, client_ip: str) -> UploadSession:
         now = time.monotonic()
-        locked_until = self._lockouts.get(client_ip, 0)
-        if locked_until > now and not (self._session and credential and credential.isascii() and hmac.compare_digest(credential, self._session.token)):
-            raise DeviceError(
-                "upload_rate_limited",
-                "Too many wrong codes from this device. Wait a few minutes and try again.",
-                action="Scan the QR code on the computer instead of typing a code.",
-                status_code=429,
-            )
         self._clear_share_if_expired()
         session = self._session
         ok = False
@@ -456,7 +478,16 @@ class UploadManager:
                 credential, session.short_code
             )
         if not ok or session is None or session.expired:
-            self._record_failure(client_ip, now)
+            if (
+                session and not session.expired and credential
+                and self._fingerprint(credential) not in self._retired
+            ):
+                if self._lockouts.get(client_ip, 0) > now:
+                    raise DeviceError(
+                        "upload_rate_limited", "Too many incorrect codes.",
+                        action="Check the current code or scan the QR code.", status_code=429,
+                    )
+                self._record_failure(client_ip, now)
             if session is not None and session.expired and ok:
                 raise DeviceError(
                     "upload_session_expired",

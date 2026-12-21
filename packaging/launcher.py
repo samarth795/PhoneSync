@@ -102,7 +102,7 @@ def main() -> None:
     try:
         from backend.idle_shutdown import serve
 
-        from backend.app import app, settings, save_manager
+        from backend.app import app, settings, protected
     except BaseException:
         traceback.print_exc()
         show_error("PhoneSync could not start.")
@@ -112,7 +112,7 @@ def main() -> None:
         threading.Thread(target=open_browser_when_ready, args=(port,), daemon=True).start()
 
     try:
-        serve(app, settings, save_manager.running, ready)
+        serve(app, settings, protected, ready)
     except BaseException:
         traceback.print_exc()
         show_error("PhoneSync's local server stopped unexpectedly.")

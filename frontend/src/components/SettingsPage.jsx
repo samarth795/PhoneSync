@@ -229,6 +229,7 @@ function DiagnosticsPanel() {
 }
 
 export default function SettingsPage({
+  shutdown,
   theme,
   setTheme,
   tileSize,
@@ -250,6 +251,7 @@ export default function SettingsPage({
   }, []);
 
   const update = async (patch) => {
+    setError(null);
     setSettings((prev) => ({ ...prev, ...patch }));
     try {
       const next = await api("/api/settings", {
@@ -261,6 +263,7 @@ export default function SettingsPage({
       setSaved(true);
       setTimeout(() => setSaved(false), 1500);
     } catch (err) {
+      setSettings(settings);
       setError(err.message);
     }
   };
@@ -294,6 +297,42 @@ export default function SettingsPage({
           value={search}
           onChange={(e) => find(e.target.value)}
         />
+        {error && (
+          <p
+            role="alert"
+            className="mt-3 text-[13.5px] font-medium text-red-500"
+          >
+            {error}
+          </p>
+        )}
+
+        <section
+          className="glass rounded-[28px] p-7"
+          hidden={
+            !"turn off automatically when i close phonesync shutdown idle".includes(
+              search.trim().toLowerCase(),
+            )
+          }
+        >
+          <h3 className="text-lg font-bold">Shutdown</h3>
+          <label className="mt-4 flex items-center gap-3 font-semibold">
+            <input
+              type="checkbox"
+              className="size-5 shrink-0"
+              checked={settings.auto_shutdown}
+              onChange={(e) => update({ auto_shutdown: e.target.checked })}
+            />
+            Turn off automatically when I close PhoneSync
+          </label>
+          <p className="mt-2 mb-4 text-sm">
+            PhoneSync stops about two minutes after the last desktop tab closes.
+            An active Wi-Fi session or transfer keeps it running. If you disable
+            this, use Turn off PhoneSync to stop the server.
+          </p>
+          <button className="power" onClick={shutdown}>
+            Turn off PhoneSync
+          </button>
+        </section>
         <section
           hidden={
             !"saving defaults destination folder path format jpg original live photo skip template".includes(
@@ -312,15 +351,6 @@ export default function SettingsPage({
               </span>
             )}
           </div>
-          {error && (
-            <p
-              role="alert"
-              className="mt-3 text-[13.5px] font-medium text-red-500"
-            >
-              {error}
-            </p>
-          )}
-
           <label
             htmlFor="settings-destination"
             className="mt-5 mb-1.5 block text-[13px] font-semibold"
@@ -330,6 +360,7 @@ export default function SettingsPage({
           <div className="flex gap-2">
             <input
               id="settings-destination"
+              title={settings.destination}
               value={settings.destination}
               onChange={(e) =>
                 setSettings({ ...settings, destination: e.target.value })
@@ -495,10 +526,8 @@ export default function SettingsPage({
               </dd>
             </div>
             <div className="flex items-center justify-between gap-4">
-              <dt className="text-neutral-500 dark:text-neutral-400">
-                Developer
-              </dt>
-              <dd className="font-semibold">Samarth Kapadia</dd>
+              <dt className="text-neutral-500 dark:text-neutral-400">Credit</dt>
+              <dd className="font-semibold">Developed by Samarth Kapadia</dd>
             </div>
             <div className="flex items-center justify-between gap-4">
               <dt className="text-neutral-500 dark:text-neutral-400">

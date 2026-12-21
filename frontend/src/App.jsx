@@ -659,11 +659,25 @@ export default function App() {
     0,
   );
 
+  async function shutdown() {
+    if (!confirm("Turn off PhoneSync and end Wi-Fi sharing?")) return;
+    try {
+      await api("/api/shutdown", { method: "POST" });
+      turnOff(true);
+    } catch (e) {
+      alert(e.message);
+    }
+  }
+
   if (off)
     return (
       <div className="mesh-bg grid h-full place-items-center">
-        <article role="status">
-          PhoneSync is off. Close this tab and relaunch the app to reconnect.
+        <article
+          role="status"
+          className="glass rounded-3xl p-8 text-center dark:text-white"
+        >
+          <h1 className="text-2xl font-bold">PhoneSync is off</h1>
+          <p>Close this tab and relaunch the app to reconnect.</p>
         </article>
       </div>
     );
@@ -746,18 +760,7 @@ export default function App() {
         </nav>
 
         <div className="px-3 pt-2">
-          <button
-            className="power"
-            onClick={async () => {
-              if (confirm("Turn off PhoneSync and end Wi-Fi sharing?"))
-                try {
-                  await api("/api/shutdown", { method: "POST" });
-                  turnOff(true);
-                } catch (e) {
-                  alert(e.message);
-                }
-            }}
-          >
+          <button className="power" onClick={shutdown}>
             Turn off PhoneSync
           </button>
           <CoffeeButton className="w-full" />
@@ -1026,6 +1029,7 @@ export default function App() {
         )}
         {view === "settings" ? (
           <SettingsPage
+            shutdown={shutdown}
             theme={theme}
             setTheme={setTheme}
             tileSize={tileSize}

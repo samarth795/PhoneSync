@@ -294,7 +294,11 @@ export default function SaveDialog({ deviceId, items, onClose, onDone }) {
                 `About ${formatBytes(estimate)} will be copied to this computer.`}
               {phase === "running" &&
                 "Keep the iPhone plugged in and unlocked."}
-              {phase === "done" && (job?.destination || destination)}
+              {phase === "done" && (
+                <span className="path" title={job?.destination || destination}>
+                  {job?.destination || destination}
+                </span>
+              )}
             </p>
           </div>
           {phase !== "running" && (
@@ -321,6 +325,7 @@ export default function SaveDialog({ deviceId, items, onClose, onDone }) {
               <div className="flex gap-2">
                 <input
                   id="save-destination"
+                  title={destination}
                   value={destination}
                   onChange={(e) => setDestination(e.target.value)}
                   placeholder="/Users/you/Pictures/PhoneSync"

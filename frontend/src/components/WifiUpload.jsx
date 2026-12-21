@@ -123,6 +123,7 @@ function useCountdown(expiresAt) {
 }
 
 export default function WifiUpload() {
+  const [feedback, notify] = useState("");
   const [destination, setDestination] = useState("");
   const [recentDestinations, setRecentDestinations] = useState([]);
   const [options, setOptions] = useState(loadOptions);
@@ -215,6 +216,7 @@ export default function WifiUpload() {
 
   const start = async () => {
     setBusy(true);
+    notify("");
     setError(null);
     try {
       const s = await api("/api/upload-session", {
@@ -268,17 +270,24 @@ export default function WifiUpload() {
     }
   };
 
+  const folder = session?.active ? session.destination : destination;
   const browse = async () => {
+    notify("");
+    setError(null);
     try {
       const result = await api("/api/pick-folder", { method: "POST" });
-      if (result.path) setDestination(result.path);
-    } catch {
-      /* typed path still works */
+      if (result.path) {
+        setDestination(result.path);
+        notify("Folder selected. Start sharing to remember it.");
+      }
+    } catch (err) {
+      setError(err.message);
     }
   };
 
   const openFolder = async () => {
-    const path = session?.destination || destination.trim();
+    notify("");
+    const path = folder?.trim();
     if (!path) {
       setError(
         "Choose a destination folder first, then Open folder will show it.",
@@ -292,6 +301,7 @@ export default function WifiUpload() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ path }),
       });
+      notify("Folder opened.");
     } catch (err) {
       setError(err.message);
     }
@@ -354,11 +364,15 @@ export default function WifiUpload() {
           >
             Save received photos to
           </label>
-          <div className="flex gap-2">
+          <div className="folder-actions">
             <input
               id="wifi-destination"
-              value={destination}
-              onChange={(e) => setDestination(e.target.value)}
+              title={folder}
+              value={folder || ""}
+              onChange={(e) => {
+                notify("");
+                setDestination(e.target.value);
+              }}
               disabled={session?.active}
               className="min-w-0 flex-1 rounded-[14px] border border-black/10 bg-white/60 px-3.5 py-2.5 text-[14px] outline-none focus:ring-2 focus:ring-[#0a84ff]/60 disabled:opacity-60 dark:border-white/15 dark:bg-white/[0.07]"
             />
@@ -378,6 +392,24 @@ export default function WifiUpload() {
               <FolderOpen size={16} /> Open folder
             </button>
           </div>
+
+          <p className="path font-semibold" title={folder}>
+            {folder}
+          </p>
+          {session?.active && (
+            <small>End this session to change the folder.</small>
+          )}
+          <p role="status" className="text-sm">
+            {feedback}
+          </p>
+          {error && (
+            <p
+              role="alert"
+              className="mt-4 rounded-[14px] bg-red-500/12 px-4 py-3 text-[13.5px] font-medium text-red-600 dark:text-red-400"
+            >
+              {error}
+            </p>
+          )}
 
           {recentDestinations.length > 0 && (
             <div className="mt-2.5 flex items-center gap-2">
@@ -517,15 +549,6 @@ export default function WifiUpload() {
             >
               <AlertTriangle size={16} className="mt-0.5 shrink-0" />
               {session.warning}
-            </p>
-          )}
-
-          {error && (
-            <p
-              role="alert"
-              className="mt-4 rounded-[14px] bg-red-500/12 px-4 py-3 text-[13.5px] font-medium text-red-600 dark:text-red-400"
-            >
-              {error}
             </p>
           )}
 

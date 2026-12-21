@@ -15,6 +15,7 @@ DEFAULTS: dict[str, Any] = {
     "live_photo": "both",
     "skip_existing": True,
     "theme": "auto",
+    "auto_shutdown": True,
     "thumbnail_size": 152,
     "recent_destinations": [],  # last 5 used (save + Wi-Fi), newest first
 }

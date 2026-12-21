@@ -12,3 +12,16 @@ test("metadata filters exclude unknown dimensions",()=>{
  assert.ok(!matches(i,{shape:"Portrait"}));
  assert.ok(matches(i,{shape:"Portrait",mp:2,camera:"wide"},{width:1000,height:2000,lens:"Wide"}));
 });
+
+import { normalizeTextEntries, latestTextFrom, normalizeShareFiles } from "./src/lib.js";
+test("both active-session clipboard directions and file names match FastAPI responses", () => {
+  const entries = normalizeTextEntries({
+    desktop: { text: "to phone" },
+    phone: { text: "to desktop" },
+    history: [{ direction: "phone", text: "older" }],
+  });
+  assert.equal(latestTextFrom(entries, true).text, "to desktop");
+  assert.equal(latestTextFrom(entries, false).text, "to phone");
+  assert.equal(latestTextFrom(normalizeTextEntries({desktop:null,phone:null}), false), null);
+  assert.equal(normalizeShareFiles({files:[{id:"a",name:"check.txt"}]})[0].name, "check.txt");
+});

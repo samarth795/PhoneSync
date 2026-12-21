@@ -171,10 +171,11 @@ function FromComputer({ token, expire }) {
   return (
     <section
       className="glass rise-in mt-6 rounded-[28px] p-6"
-      aria-label="From computer"
+      aria-label="Files &amp; text from computer"
     >
       <h2 className="flex items-center gap-2 text-[18px] font-bold tracking-tight">
-        <MonitorDown size={20} className="text-[#bf5af2]" /> From computer
+        <MonitorDown size={20} className="text-[#bf5af2]" /> Files &amp; text
+        from computer
       </h2>
 
       {files.length > 0 ? (
@@ -441,6 +442,19 @@ export default function UploadPage() {
             <a href="#sharing">Send text · Receive files and text</a>
           </nav>
         )}
+        <div id="sharing">
+          {info && !checking && (
+            <FromComputer
+              token={token}
+              expire={() => {
+                setInfo(null);
+                setInfoError(
+                  "Session unavailable. Scan a fresh QR code to reconnect.",
+                );
+              }}
+            />
+          )}
+        </div>{" "}
         <div id="photos" />
         {checking ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 py-20 text-neutral-500">
@@ -653,19 +667,6 @@ export default function UploadPage() {
             use the USB cable in PhoneSync.
           </p>
         </footer>
-        <div id="sharing">
-          {info && !checking && (
-            <FromComputer
-              token={token}
-              expire={() => {
-                setInfo(null);
-                setInfoError(
-                  "Session unavailable. Scan a fresh QR code to reconnect.",
-                );
-              }}
-            />
-          )}
-        </div>{" "}
       </div>
     </div>
   );

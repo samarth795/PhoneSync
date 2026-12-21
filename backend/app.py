@@ -70,6 +70,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     logger.info(
         "PhoneSync %s started (mock_mode=%s).", APP_VERSION, settings.mock_mode
     )
+    desktop.enabled = settings_store.load()["auto_shutdown"]
     yield
 
 
@@ -101,7 +102,7 @@ app.add_middleware(
 # reach the upload page and /api/upload/* (token-checked per endpoint).
 # The library/save/delete/settings APIs are never exposed to the network.
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
-_LAN_ALLOWED_PREFIXES = ("/upload", "/assets/", "/api/upload/")
+_LAN_ALLOWED_PREFIXES = ("/assets/", "/api/upload/")
 _LAN_ALLOWED_EXACT = {"/upload", "/favicon.ico", "/favicon.png"}
 
 
@@ -134,6 +135,11 @@ async def lan_guard(request: Request, call_next):
                     }
                 },
             )
+    if request.url.path.startswith("/api/upload/"):
+        await upload_manager.pace_code(
+            _upload_credential(request, request.query_params.get("token")),
+            client_host or "unknown",
+        )
     if request.url.path in {"/api/upload/files", "/api/share/files"} and request.method == "POST":
         desktop.busy += 1
         try:
@@ -298,7 +304,12 @@ async def update_settings(payload: SettingsUpdate) -> AppSettings:
         values.pop("theme")
     if "thumbnail_size" in values:
         values["thumbnail_size"] = max(96, min(280, int(values["thumbnail_size"])))
-    return AppSettings(**settings_store.save(values))
+    saved = AppSettings(**settings_store.save(values))
+    desktop.enabled = saved.auto_shutdown
+    if "auto_shutdown" in values and saved.auto_shutdown != payload.auto_shutdown:
+        raise DeviceError("settings_failed", "Could not save the shutdown preference.",
+                          action="Check settings folder permissions.", status_code=500)
+    return saved
 
 
 @app.get("/api/devices/{device_id}/photos/{item_id}/info", response_model=PhotoInfo)
@@ -318,35 +329,26 @@ async def open_folder(payload: dict) -> dict[str, object]:
     """Open a folder in Finder/Explorer (used after a save completes)."""
     import subprocess
     import sys
+    import os
 
-    raw = str(payload.get("path") or "")
-    folder = Path(raw).expanduser()
-    if not folder.is_absolute() or not folder.is_dir():
-        raise DeviceError(
-            "folder_not_found",
-            "That folder does not exist on this computer.",
-            action="Check the path, or save again to create it.",
-            status_code=404,
-        )
-    command = (
-        ["open", str(folder)]
-        if sys.platform == "darwin"
-        else ["explorer", str(folder)]
-        if sys.platform.startswith("win")
-        else ["xdg-open", str(folder)]
-    )
+    raw = str(payload.get("path") or "").strip()
     try:
-        if sys.platform.startswith("win"):
-            import os
-            os.startfile(str(folder.resolve()))
+        folder = Path(os.path.normpath(os.path.expanduser(raw)))
+        if not raw or not folder.is_absolute() or "\x00" in raw:
+            raise DeviceError("invalid_folder", "Choose an absolute folder path.",
+                              action="Use Change folder.", status_code=422)
+        await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
+        if sys.platform == "win32":
+            await asyncio.to_thread(os.startfile, str(folder), "explore")
         else:
-            subprocess.Popen(command)
-    except OSError as exc:
+            opener = "open" if sys.platform == "darwin" else "xdg-open"
+            await asyncio.to_thread(subprocess.run, [opener, str(folder)], check=True,
+                                    timeout=15, capture_output=True)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise DeviceError(
-            "open_folder_failed",
-            "PhoneSync could not open that folder.",
-            action=f"Open it manually: {folder}",
-            status_code=501,
+            "open_folder_failed", "PhoneSync could not create or open this folder.",
+            action="Check the path and permissions, or choose another folder.",
+            status_code=500,
         ) from exc
     return {"opened": str(folder)}
 
@@ -577,7 +579,7 @@ async def device_events(request: Request) -> StreamingResponse:
 
     async def stream() -> AsyncIterator[str]:
         last_payload: str | None = None
-        while not await request.is_disconnected():
+        while not desktop.stop and not await request.is_disconnected():
             try:
                 devices = await registry.list_devices()
                 payload_obj: dict[str, object] = {
@@ -667,14 +669,16 @@ async def motion(device_id: str, item_id: str, request: Request):
     }), request)
 
 
+def protected() -> bool:
+    return save_manager.running() or upload_manager.active_session() is not None
+
+
 def main() -> None:
-
-
     print(f"PhoneSync: http://127.0.0.1:{settings.port}")
     print("Wi-Fi upload: open the Wi-Fi Upload tab to show the QR code.")
     if settings.mock_mode:
         print("Mock mode is ON (PHONESYNC_MOCK=1) — no real phone will be read.")
-    serve(app, settings, save_manager.running)
+    serve(app, settings, protected)
 
 
 if __name__ == "__main__":
