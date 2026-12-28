@@ -64,6 +64,8 @@ def sanitize_stem(stem: str) -> str:
     # A stem of only dots/spaces (or empty) is not a usable filename.
     if not cleaned.strip(". "):
         return "file"
+    if re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]",cleaned.split(".")[0],re.I):
+        cleaned="_"+cleaned
     return cleaned
 
 

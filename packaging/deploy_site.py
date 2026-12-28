@@ -17,7 +17,7 @@ PROJECT = "getphonesync"
 KV_TITLE = "phonesync-downloads"
 site = Path(__file__).resolve().parent.parent / "site"
 files = [("index.html", "text/html; charset=utf-8"), ("icon.svg", "image/svg+xml"),
-         ("screenshot.jpg", "image/jpeg"), ("screenshot-wifi.jpg", "image/jpeg")]
+         ("dashboard.webp", "image/webp"), ("seasons.webp", "image/webp")]
 assets = []
 for name, ct in files:
     data = (site / name).read_bytes()

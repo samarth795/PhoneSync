@@ -40,7 +40,7 @@ class SharedFile:
     id: str
     name: str
     size: int
-    path: Path
+    path: Path | None
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     @property
@@ -138,12 +138,27 @@ class ShareStore:
         logger.info("Desktop shared a file for the phone (%d bytes).", size)
         return shared
 
+    def contains(self, shared):
+        return self._files.get(shared.id) is shared
+
+    def publish(self, grants, budget):
+        total = sum(
+            len(getattr(g, "data", None) or b"")
+            for g in [*self._files.values(), *grants]
+        )
+        if total > budget or len(self._files) + len(grants) > 500:
+            raise DeviceError(
+                "share_limit",
+                "Remove older shares or start a new session to free space.",
+            )
+        self._files.update((g.id, g) for g in grants)
+
     def list_files(self) -> list[dict[str, Any]]:
         return [shared.public() for shared in self._files.values()]
 
     def get_file(self, file_id: str) -> SharedFile:
         shared = self._files.get(file_id)
-        if shared is None or not shared.path.is_file():
+        if shared is None or (shared.path is not None and not shared.path.is_file()):
             raise DeviceError(
                 "share_file_not_found",
                 "That shared file is no longer available.",
@@ -156,7 +171,8 @@ class ShareStore:
         shared = self._files.pop(file_id, None)
         if shared is None:
             return False
-        shutil.rmtree(shared.path.parent, ignore_errors=True)
+        if shared.path is not None:
+            shutil.rmtree(shared.path.parent, ignore_errors=True)
         return True
 
     # -- clipboard text --------------------------------------------------------
@@ -173,7 +189,9 @@ class ShareStore:
         if text:
             self.history = [*self.history[-9:], {"direction": direction, "text": text}]
         else:
-            self.history = [row for row in self.history if row["direction"] != direction]
+            self.history = [
+                row for row in self.history if row["direction"] != direction
+            ]
         value = SharedText(text=text) if text else None
         if direction == "desktop":
             self.desktop_text = value

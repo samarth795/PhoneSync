@@ -15,7 +15,7 @@ int main(void) {
     char *slash = strrchr(real, '/'); if (!slash) return 1; *slash = '\0'; // MacOS
     slash = strrchr(real, '/'); if (!slash) return 1; *slash = '\0';       // Contents
     char python[PATH_MAX], launcher[PATH_MAX], settings[PATH_MAX], dir[PATH_MAX];
-    snprintf(python, sizeof(python), "%s/Resources/runtime/bin/python3", real);
+    snprintf(python, sizeof(python), "%s/Resources/runtime/bin/python3.12", real);
     snprintf(launcher, sizeof(launcher), "%s/Resources/app/packaging/launcher.py", real);
     const char *home = getenv("HOME");
     if (home) {
@@ -28,5 +28,6 @@ int main(void) {
     char *args[] = {python, launcher, NULL};
     execv(python, args);
     perror("PhoneSync: failed to start bundled Python");
+    system("osascript -e 'display dialog \"PhoneSync could not start. Please delete it from Applications and download a fresh copy from getphonesync.pages.dev.\" with title \"PhoneSync\" buttons {\"OK\"}' >/dev/null 2>&1");
     return 1;
 }

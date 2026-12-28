@@ -30,6 +30,9 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+_dll_handles = []  # Keep directory registrations alive until process exit.
+
+
 def setup_windows_pywin32_paths() -> None:
     """Make bundled pywin32 importable without its post-install step.
 
@@ -54,7 +57,7 @@ def setup_windows_pywin32_paths() -> None:
             candidate = site_packages / rel
             if candidate.is_dir():
                 try:
-                    add_dll_directory(str(candidate))
+                    _dll_handles.append(add_dll_directory(str(candidate)))
                 except OSError:
                     pass
 

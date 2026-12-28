@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import json
+from backend.journal import Journal, fingerprint, publish
 import logging
 import os
 import posixpath
@@ -51,6 +53,7 @@ class _Job:
     progress: SaveJobProgress
     request: SaveRequest
     items: list[MediaItem]
+    positions: list[int] = field(default_factory=list)
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task | None = None
 
@@ -102,7 +105,9 @@ def plan_outputs(
         if item.extension in JPEG_EXTENSIONS:
             # Already JPEG: converting would only lose quality.
             return [original]
-        converted = _Output(item.path, item.size_bytes, f"{stem}.JPG", convert_to_jpg=True)
+        converted = _Output(
+            item.path, item.size_bytes, f"{stem}.JPG", convert_to_jpg=True
+        )
         if request.format == SaveFormat.ORIGINAL:
             return [original]
         if request.format == SaveFormat.JPG:
@@ -160,7 +165,22 @@ class SaveJobManager:
         self.import_index = import_index or ImportIndex()
         self._jobs: dict[str, _Job] = {}
 
-    async def start(self, device_id: str, request: SaveRequest) -> SaveJobProgress:
+    @property
+    def journal(self):
+        return Journal(self.import_index)
+
+    async def resume(self, key):
+        device, config, entries = self.journal.pending(key)
+        if not entries or device == "wifi":
+            raise DeviceError("invalid_retry", "No unfinished cable items.")
+        request = SaveRequest(
+            **config, item_ids=[row["item"] for row in entries], delete_after=False
+        )
+        return await self.start(device, request, recovery=(key, entries))
+
+    async def start(
+        self, device_id: str, request: SaveRequest, recovery=None
+    ) -> SaveJobProgress:
         try:
             validate_filename_template(request.filename_template)
         except ValueError as exc:
@@ -192,7 +212,9 @@ class SaveJobManager:
         items = await self.registry.get_items(device_id, request.item_ids)
         request = request.model_copy(update={"destination": str(destination)})
         bytes_total = sum(
-            output.source_size for item in items for output in plan_outputs(item, request)
+            output.source_size
+            for item in items
+            for output in plan_outputs(item, request)
         )
         # Warn below 500 MB free; hard-block (507) below 50 MB.
         warning, free_bytes = check_free_space(destination)
@@ -207,11 +229,38 @@ class SaveJobManager:
             warning=warning,
             free_bytes=free_bytes,
         )
-        job = _Job(progress=progress, request=request, items=items)
+        if any(
+            j.progress.device_id == device_id
+            and j.progress.state == SaveJobState.RUNNING
+            for j in self._jobs.values()
+        ):
+            raise DeviceError(
+                "save_already_running", "Wait for the current transfer to finish."
+            )
+        if recovery:
+            progress.journal_id, entries = recovery
+            if len(entries) != len(items) or any(
+                row["item"] != item.id
+                or json.loads(row["signature"]) != fingerprint(item)
+                for row, item in zip(entries, items)
+            ):
+                raise DeviceError(
+                    "changed",
+                    "Some source files changed. Review those files in the library.",
+                )
+            positions = [row["position"] for row in entries]
+        else:
+            config = request.model_dump(
+                mode="json", exclude={"delete_after", "item_ids"}
+            )
+            progress.journal_id = self.journal.create(
+                device_id, config, ((i.id, i.name, fingerprint(i)) for i in items)
+            )
+            positions = list(range(1, len(items) + 1))
+        job = _Job(progress=progress, request=request, items=items, positions=positions)
         for old in list(self._jobs)[:-19]:
             if self._jobs[old].progress.state != SaveJobState.RUNNING:
                 del self._jobs[old]
-        self._jobs[job_id] = job
         # Remember folder + options (never delete_after) for next time.
         self.settings.save(
             {
@@ -222,14 +271,15 @@ class SaveJobManager:
                 "skip_existing": request.skip_existing,
             }
         )
-        logger.info(
-            "Save started: %d item(s) to %s", len(items), destination
-        )
+        self._jobs[job_id] = job
+        logger.info("Save started: %d item(s)", len(items))
         job.task = asyncio.create_task(self._run(job))
         return progress
 
     def running(self):
-        return any(job.progress.state == SaveJobState.RUNNING for job in self._jobs.values())
+        return any(
+            job.progress.state == SaveJobState.RUNNING for job in self._jobs.values()
+        )
 
     def get(self, job_id: str) -> SaveJobProgress:
         job = self._jobs.get(job_id)
@@ -262,8 +312,25 @@ class SaveJobManager:
                     progress.state = SaveJobState.CANCELLED
                     break
                 progress.current_name = item.name
-                failed = progress.failed
-                await self._save_item(job, item, position)
+                failed, skipped = progress.failed, progress.skipped
+                original_position = job.positions[position - 1]
+                progress.file_total = sum(
+                    o.source_size
+                    for o in plan_outputs(item, job.request, original_position)
+                )
+                progress.file_bytes = 0
+                await self._save_item(job, item, original_position)
+                if progress.state == SaveJobState.CANCELLED:
+                    break
+                self.journal.mark(
+                    progress.journal_id,
+                    original_position,
+                    "failed"
+                    if progress.failed > failed
+                    else "skipped"
+                    if progress.skipped > skipped
+                    else "saved",
+                )
                 if progress.failed > failed:
                     progress.failed_ids.append(item.id)
                 progress.done += 1
@@ -280,13 +347,20 @@ class SaveJobManager:
             progress.errors.append(str(exc))
         finally:
             if progress.state != SaveJobState.COMPLETED:
-                progress.failed_ids.extend(i.id for i in job.items[progress.done:])
+                progress.failed_ids.extend(i.id for i in job.items[progress.done :])
+            try:
+                self.journal.finish(progress.journal_id, progress.state.value)
+            except DeviceError as exc:
+                progress.errors.append(str(exc))
             job.items.clear()
             progress.current_name = None
             logger.info(
                 "Save %s: saved=%d skipped=%d failed=%d deleted=%d",
-                progress.state.value, progress.saved, progress.skipped,
-                progress.failed, progress.deleted,
+                progress.state.value,
+                progress.saved,
+                progress.skipped,
+                progress.failed,
+                progress.deleted,
             )
 
     async def _save_item(self, job: _Job, item: MediaItem, index: int = 1) -> None:
@@ -304,7 +378,7 @@ class SaveJobManager:
         skipped_all = bool(outputs)
         failed = False
 
-        for output in outputs:
+        for component, output in enumerate(outputs):
             if job.cancel_event.is_set():
                 progress.state = SaveJobState.CANCELLED
                 return
@@ -313,23 +387,62 @@ class SaveJobManager:
                 index_key = item.id + (":companion" if output.companion else "")
             try:
                 folder.mkdir(parents=True, exist_ok=True)
+                prior = self.journal.receipt(progress.journal_id, index, component)
+                if (
+                    prior
+                    and Path(prior["path"]).is_file()
+                    and await asyncio.to_thread(sha256_file, Path(prior["path"]))
+                    == prior["digest"]
+                ):
+                    progress.bytes_done += output.source_size
+                    progress.file_bytes += output.source_size
+                    continue
                 if (
                     request.skip_existing
                     and index_key is not None
-                    and self.import_index.is_imported(progress.device_id, index_key)
+                    and (
+                        previous := self.import_index.get(progress.device_id, index_key)
+                    )
+                    and Path(previous["destination"]).is_file()
+                    and await asyncio.to_thread(
+                        sha256_file, Path(previous["destination"])
+                    )
+                    == previous["sha256"]
                 ):
                     # Already imported (verified) earlier, even if the
                     # destination folder has changed since.
                     progress.bytes_done += output.source_size
+                    progress.file_bytes += output.source_size
+                    if request.delete_after:
+                        # A phone may reuse a path after reset. An old receipt
+                        # alone cannot authorize deleting the current bytes.
+                        digest = hashlib.sha256()
+                        async for chunk in provider.stream_file(
+                            progress.device_id,
+                            output.source_path,
+                            0,
+                            output.source_size,
+                        ):
+                            if job.cancel_event.is_set():
+                                raise _SaveCancelled
+                            digest.update(chunk)
+                        if digest.hexdigest() != previous["sha256"]:
+                            unverified_sources.append(output.source_path)
+                            continue
                     verified_sources.append(output.source_path)
                     continue
-                target, skip = self._resolve_target(folder, output, request.skip_existing)
+                target, skip = self._resolve_target(
+                    folder, output, request.skip_existing
+                )
                 if skip:
                     progress.bytes_done += output.source_size
+                    progress.file_bytes += output.source_size
                     unverified_sources.append(output.source_path)
                     continue
                 skipped_all = False
-                saved_sha256 = await self._write_output(job, item, output, target)
+                saved_sha256 = await self._write_output(
+                    job, item, output, target, index, component
+                )
                 verified_sources.append(output.source_path)
                 if index_key is not None:
                     self.import_index.record(
@@ -357,7 +470,7 @@ class SaveJobManager:
         else:
             progress.saved += 1
 
-        if request.delete_after:
+        if request.delete_after and not job.cancel_event.is_set():
             for source in dict.fromkeys(verified_sources):
                 try:
                     await provider.delete_file(progress.device_id, source)
@@ -374,7 +487,9 @@ class SaveJobManager:
                     )
 
     @staticmethod
-    def _resolve_target(folder: Path, output: _Output, skip_existing: bool) -> tuple[Path, bool]:
+    def _resolve_target(
+        folder: Path, output: _Output, skip_existing: bool
+    ) -> tuple[Path, bool]:
         target = folder / output.dest_name
         if not target.exists():
             return target, False
@@ -390,19 +505,25 @@ class SaveJobManager:
             counter += 1
 
     async def _write_output(
-        self, job: _Job, item: MediaItem, output: _Output, target: Path
+        self,
+        job: _Job,
+        item: MediaItem,
+        output: _Output,
+        target: Path,
+        index: int,
+        component: int,
     ) -> str:
         """Write one output and return its verified sha256.
 
         Originals are hashed while streaming from the phone; conversions
-        are hashed from the converted bytes. After the atomic replace the
+        are hashed from the converted bytes. Before atomic publication the
         saved file is read back and hashed again — a mismatch removes the
         file and fails the item, so it is never marked imported and never
         deleted from the phone.
         """
         progress = job.progress
         provider = self.registry.provider_for(progress.device_id)
-        partial = target.with_name(target.name + ".part")
+        partial = target.with_name(f".phonesync-{uuid.uuid4().hex}.part")
         try:
             if output.convert_to_jpg:
                 if output.source_size > 96 * 1024**2:
@@ -412,7 +533,8 @@ class SaveJobManager:
                     raise _SaveCancelled
                 jpeg = await asyncio.to_thread(_convert_to_jpeg_full, data)
                 expected_sha256 = sha256_bytes(jpeg)
-                partial.write_bytes(jpeg)
+                await asyncio.to_thread(partial.write_bytes, jpeg)
+                progress.file_bytes += output.source_size
                 progress.bytes_done += output.source_size
             else:
                 hasher = hashlib.sha256()
@@ -427,27 +549,37 @@ class SaveJobManager:
                         hasher.update(chunk)
                         written += len(chunk)
                         progress.bytes_done += len(chunk)
+                        progress.file_bytes += len(chunk)
                 if written != output.source_size:
                     raise RuntimeError(
                         f"Transfer incomplete: expected {output.source_size} "
                         f"bytes, received {written}."
                     )
                 expected_sha256 = hasher.hexdigest()
-            os.replace(partial, target)
+            if job.cancel_event.is_set():
+                raise _SaveCancelled
             if item.modified_at is not None:
                 timestamp = item.modified_at.timestamp()
-                os.utime(target, (timestamp, timestamp))
-            saved_sha256 = await asyncio.to_thread(sha256_file, target)
+                os.utime(partial, (timestamp, timestamp))
+            saved_sha256 = await asyncio.to_thread(sha256_file, partial)
             if saved_sha256 != expected_sha256:
-                target.unlink(missing_ok=True)
+                partial.unlink(missing_ok=True)
                 raise RuntimeError(
                     "Checksum verification failed for the saved file; "
                     "it was removed and not marked as imported."
                 )
+            if job.cancel_event.is_set():
+                raise _SaveCancelled
+            # Recovery trusts this intent only if the published bytes match.
+            self.journal.receipt(
+                progress.journal_id, index, component, target, saved_sha256
+            )
+            publish(partial, target)
             return saved_sha256
         except BaseException:
             partial.unlink(missing_ok=True)
             raise
+
 
 class _SaveCancelled(Exception):
     pass

@@ -4,6 +4,11 @@ import asyncio
 import json
 import logging
 import mimetypes
+from backend.transfers import routes, Incoming, prepare
+import re
+from pydantic import BaseModel, Field
+from backend.analysis import inspect_thumbnail
+from backend import direct_share
 from pathlib import Path
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -67,9 +72,7 @@ upload_manager = UploadManager(port=settings.port, import_index=import_index)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    logger.info(
-        "PhoneSync %s started (mock_mode=%s).", APP_VERSION, settings.mock_mode
-    )
+    logger.info("PhoneSync %s started (mock_mode=%s).", APP_VERSION, settings.mock_mode)
     desktop.enabled = settings_store.load()["auto_shutdown"]
     yield
 
@@ -95,7 +98,6 @@ app.add_middleware(
 )
 
 
-
 # --- LAN guard (Stage D) ---------------------------------------------------
 # The server binds 0.0.0.0 so an iPhone on the same Wi-Fi can reach the
 # upload page. Loopback clients get the full app; everyone else may ONLY
@@ -116,15 +118,27 @@ def _is_loopback(host: str | None) -> bool:
 @app.middleware("http")
 async def lan_guard(request: Request, call_next):
     client_host = request.client.host if request.client else None
-    if _is_loopback(client_host) and request.url.path.startswith("/api/") and not request.url.path.startswith("/api/upload/"):
+    if (
+        _is_loopback(client_host)
+        and request.url.path.startswith("/api/")
+        and not request.url.path.startswith("/api/upload/")
+    ):
         origin = request.headers.get("origin")
-        if not _is_loopback(request.url.hostname) and not (settings.mock_mode and request.url.hostname == "testserver"):
+        if not _is_loopback(request.url.hostname) and not (
+            settings.mock_mode and request.url.hostname == "testserver"
+        ):
             return Response(status_code=403)
-        if origin and origin != f"{request.url.scheme}://{request.headers.get('host')}" and origin not in {"http://localhost:5173", "http://127.0.0.1:5173"}:
+        if (
+            origin
+            and origin != f"{request.url.scheme}://{request.headers.get('host')}"
+            and origin not in {"http://localhost:5173", "http://127.0.0.1:5173"}
+        ):
             return Response(status_code=403)
     if not _is_loopback(client_host):
         path = request.url.path
-        if path not in _LAN_ALLOWED_EXACT and not path.startswith(_LAN_ALLOWED_PREFIXES):
+        if path not in _LAN_ALLOWED_EXACT and not path.startswith(
+            _LAN_ALLOWED_PREFIXES
+        ):
             return JSONResponse(
                 status_code=403,
                 content={
@@ -140,7 +154,20 @@ async def lan_guard(request: Request, call_next):
             _upload_credential(request, request.query_params.get("token")),
             client_host or "unknown",
         )
-    if request.url.path in {"/api/upload/files", "/api/share/files"} and request.method == "POST":
+    if (
+        request.url.path in {"/api/upload/files", "/api/share/files"}
+        and request.method == "POST"
+    ):
+        if request.url.path == "/api/upload/files":
+            # Reject invalid credentials before multipart parsing spools to disk.
+            # The route checks again after parsing in case the session expired.
+            try:
+                upload_manager.validate(
+                    _upload_credential(request, request.query_params.get("token")),
+                    client_host or "unknown",
+                )
+            except DeviceError as exc:
+                return await device_error_handler(request, exc)
         desktop.busy += 1
         try:
             async with upload_slots:
@@ -185,7 +212,9 @@ async def upload_page():
         return FileResponse(index)
     return JSONResponse(
         status_code=503,
-        content={"error": {"code": "ui_not_built", "message": "Frontend build not found."}},
+        content={
+            "error": {"code": "ui_not_built", "message": "Frontend build not found."}
+        },
     )
 
 
@@ -256,12 +285,18 @@ async def photo_preview(device_id: str, item_id: str, request: Request):
     )
 
 
-async def _video_response(device_id: str, item: MediaItem, request: Request) -> StreamingResponse:
+async def _video_response(
+    device_id: str, item: MediaItem, request: Request
+) -> StreamingResponse:
     """Stream a video from the phone with HTTP Range support for seeking."""
     total = item.size_bytes
     range_header = request.headers.get("range", "")
     start, end = 0, total - 1
     status = 200
+    if range_header and not re.fullmatch(
+        r"bytes=(?:[0-9]{1,20}-[0-9]{0,20}|-[0-9]{1,20})", range_header
+    ):
+        return Response(status_code=416, headers={"Content-Range": f"bytes */{total}"})
     if range_header.startswith("bytes="):
         spec = range_header.removeprefix("bytes=").split(",", 1)[0]
         start_s, _, end_s = spec.partition("-")
@@ -272,7 +307,9 @@ async def _video_response(device_id: str, item: MediaItem, request: Request) -> 
             start = max(total - int(end_s), 0)
         end = min(end, total - 1)
         if start > end:
-            return Response(status_code=416, headers={"Content-Range": f"bytes */{total}"})
+            return Response(
+                status_code=416, headers={"Content-Range": f"bytes */{total}"}
+            )
         status = 206
     length = end - start + 1
     provider = registry.provider_for(device_id)
@@ -307,8 +344,12 @@ async def update_settings(payload: SettingsUpdate) -> AppSettings:
     saved = AppSettings(**settings_store.save(values))
     desktop.enabled = saved.auto_shutdown
     if "auto_shutdown" in values and saved.auto_shutdown != payload.auto_shutdown:
-        raise DeviceError("settings_failed", "Could not save the shutdown preference.",
-                          action="Check settings folder permissions.", status_code=500)
+        raise DeviceError(
+            "settings_failed",
+            "Could not save the shutdown preference.",
+            action="Check settings folder permissions.",
+            status_code=500,
+        )
     return saved
 
 
@@ -335,18 +376,28 @@ async def open_folder(payload: dict) -> dict[str, object]:
     try:
         folder = Path(os.path.normpath(os.path.expanduser(raw)))
         if not raw or not folder.is_absolute() or "\x00" in raw:
-            raise DeviceError("invalid_folder", "Choose an absolute folder path.",
-                              action="Use Change folder.", status_code=422)
+            raise DeviceError(
+                "invalid_folder",
+                "Choose an absolute folder path.",
+                action="Use Change folder.",
+                status_code=422,
+            )
         await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
         if sys.platform == "win32":
             await asyncio.to_thread(os.startfile, str(folder), "explore")
         else:
             opener = "open" if sys.platform == "darwin" else "xdg-open"
-            await asyncio.to_thread(subprocess.run, [opener, str(folder)], check=True,
-                                    timeout=15, capture_output=True)
+            await asyncio.to_thread(
+                subprocess.run,
+                [opener, str(folder)],
+                check=True,
+                timeout=15,
+                capture_output=True,
+            )
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise DeviceError(
-            "open_folder_failed", "PhoneSync could not create or open this folder.",
+            "open_folder_failed",
+            "PhoneSync could not create or open this folder.",
             action="Check the path and permissions, or choose another folder.",
             status_code=500,
         ) from exc
@@ -366,7 +417,6 @@ async def save_job_progress(job_id: str) -> SaveJobProgress:
 @app.post("/api/save-jobs/{job_id}/cancel", response_model=SaveJobProgress)
 async def cancel_save_job(job_id: str) -> SaveJobProgress:
     return save_manager.cancel(job_id)
-
 
 
 # --- Wi-Fi upload (Stage D) -------------------------------------------------
@@ -398,12 +448,17 @@ def _upload_credential(request: Request, token: str | None) -> str | None:
 
 
 @app.get("/api/upload/session-info", response_model=UploadSessionInfo)
-async def upload_session_info(request: Request, token: str | None = None) -> UploadSessionInfo:
+async def upload_session_info(
+    request: Request, token: str | None = None
+) -> UploadSessionInfo:
     session = upload_manager.validate(
         _upload_credential(request, token),
         request.client.host if request.client else "unknown",
     )
     return UploadSessionInfo(
+        remaining=[t[2] for t in session.tickets.values()]
+        if session.recovering
+        else [],
         computer_name=computer_name(),
         destination_name=session.destination.name or str(session.destination),
         expires_at=session.expires_at,
@@ -416,13 +471,62 @@ async def upload_file(
     request: Request,
     file: UploadFile = File(...),
     last_modified: float | None = Form(default=None),
+    ticket: str | None = Form(default=None),
     token: str | None = None,
 ) -> dict[str, object]:
     session = upload_manager.validate(
         _upload_credential(request, token),
         request.client.host if request.client else "unknown",
     )
-    records = await upload_manager.store_upload(session, file, last_modified)
+    from backend.upload_service import sanitize_filename
+
+    journal = save_manager.journal
+    if not ticket:
+        if session.recovering or not file.size or file.size > 20 * 1024**3:
+            raise DeviceError(
+                "bad_upload", "Select an unfinished, non-empty file.", status_code=422
+            )
+        ticket = prepare(
+            journal,
+            session,
+            [
+                Incoming(
+                    name=file.filename or "upload",
+                    size=file.size,
+                    modified=last_modified,
+                )
+            ],
+        )[0]
+    entry = session.tickets.get(ticket)
+    if (
+        not entry
+        or ticket in session.receiving
+        or entry[2:4] != (sanitize_filename(file.filename or "upload"), file.size)
+    ):
+        raise DeviceError(
+            "bad_ticket", "This file does not match the pending transfer."
+        )
+    key, position, _, _, stamp, ordinal = entry
+    session.receiving.add(ticket)
+    try:
+        records = await upload_manager.store_upload(session, file, stamp, ordinal)
+        journal.mark(
+            key, position, "skipped" if all(r.skipped for r in records) else "saved"
+        )
+        session.tickets.pop(ticket, None)
+        if not session.tickets:
+            session.recovering = False
+    except BaseException as exc:
+        journal.mark(key, position, "failed")
+        if isinstance(exc, OSError):
+            raise DeviceError(
+                "write_failed",
+                "Check disk space and folder permissions on the computer.",
+                status_code=507,
+            ) from exc
+        raise
+    finally:
+        session.receiving.discard(ticket)
     first = records[0]
     return {
         # Backward-compatible summary of the first produced file; `files`
@@ -486,10 +590,48 @@ async def get_diagnostics() -> dict[str, object]:
 # clear when the session is revoked, replaced or expires.
 
 
+class AnalysisBatch(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=16)
+
+
+@app.post("/api/devices/{device_id}/analysis")
+async def analyse(device_id: str, batch: AnalysisBatch):
+    items = await registry.get_items(device_id, batch.ids)
+    return await asyncio.gather(
+        *(inspect_thumbnail(registry, device_id, i) for i in items)
+    )
+
+
+class ShareBatch(BaseModel):
+    session: str
+    ids: list[str] = Field(min_length=1, max_length=100)
+    private: bool = False
+    motion: bool = True
+
+
+@app.post("/api/devices/{device_id}/share")
+async def share_selection(device_id: str, batch: ShareBatch):
+    import hmac
+
+    current = upload_manager.require_active_session()
+    if not batch.session.isascii() or not hmac.compare_digest(
+        current.token, batch.session
+    ):
+        raise DeviceError(
+            "changed_session", "The Wi-Fi session changed. Review who is connected."
+        )
+    return await direct_share.grant(
+        upload_manager, registry, device_id, batch.ids, batch.private, batch.motion
+    )
+
+
 @app.post("/api/share/files")
 async def share_file_desktop(file: UploadFile = File(...)) -> dict[str, object]:
-    upload_manager.require_active_session()
+    session = upload_manager.require_active_session()
     shared = await upload_manager.share.add_file(file)
+    if upload_manager.active_session() is not session:
+        upload_manager.share.delete_file(shared.id)
+        raise DeviceError("expired", "Session ended before sharing completed.")
     return shared.public()
 
 
@@ -525,7 +667,9 @@ async def share_text_desktop_get() -> dict[str, object]:
 
 
 @app.get("/api/upload/share")
-async def share_files_phone(request: Request, token: str | None = None) -> dict[str, object]:
+async def share_files_phone(
+    request: Request, token: str | None = None
+) -> dict[str, object]:
     upload_manager.validate(
         _upload_credential(request, token),
         request.client.host if request.client else "unknown",
@@ -542,13 +686,24 @@ async def share_file_download_phone(
         request.client.host if request.client else "unknown",
     )
     shared = upload_manager.share.get_file(file_id)
+    if isinstance(shared, direct_share.Grant):
+        return await direct_share.download(
+            shared,
+            upload_manager,
+            registry,
+            upload_manager.active_session(),
+            request,
+            _video_response,
+        )
     return FileResponse(
         shared.path, filename=shared.name, media_type=shared.content_type
     )
 
 
 @app.get("/api/upload/text")
-async def share_text_phone(request: Request, token: str | None = None) -> dict[str, object]:
+async def share_text_phone(
+    request: Request, token: str | None = None
+) -> dict[str, object]:
     upload_manager.validate(
         _upload_credential(request, token),
         request.client.host if request.client else "unknown",
@@ -602,6 +757,8 @@ async def device_events(request: Request) -> StreamingResponse:
     )
 
 
+app.include_router(routes(save_manager, upload_manager))
+
 if (FRONTEND_DIST / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
 
@@ -615,6 +772,7 @@ hash_slot = asyncio.Semaphore(1)
 async def digest(device_id: str, item_id: str, request: Request):
     """Hash every component with bounded memory on explicit cleanup scans."""
     import hashlib
+
     item = await registry.get_item(device_id, item_id)
     provider = registry.provider_for(device_id)
     sources = [(item.path, item.size_bytes)]
@@ -638,7 +796,6 @@ async def digest(device_id: str, item_id: str, request: Request):
     return {"hashes": hashes}
 
 
-
 @app.get("/api/desktop")
 async def desktop_identity():
     return "PhoneSync"
@@ -653,7 +810,12 @@ async def heartbeat():
 @app.post("/api/shutdown")
 async def shutdown():
     if save_manager.running() or desktop.busy:
-        raise DeviceError("busy", "A transfer is active.", action="Finish or cancel it first.", status_code=409)
+        raise DeviceError(
+            "busy",
+            "A transfer is active.",
+            action="Finish or cancel it first.",
+            status_code=409,
+        )
     desktop.stop = True
     return {"running": False}
 
@@ -663,10 +825,17 @@ async def motion(device_id: str, item_id: str, request: Request):
     item = await registry.get_item(device_id, item_id)
     if not item.companion_path or not item.companion_size_bytes:
         return Response(status_code=404)
-    return await _video_response(device_id, item.model_copy(update={
-        "name": item.companion_path, "path": item.companion_path,
-        "size_bytes": item.companion_size_bytes
-    }), request)
+    return await _video_response(
+        device_id,
+        item.model_copy(
+            update={
+                "name": item.companion_path,
+                "path": item.companion_path,
+                "size_bytes": item.companion_size_bytes,
+            }
+        ),
+        request,
+    )
 
 
 def protected() -> bool:

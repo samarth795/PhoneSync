@@ -246,6 +246,7 @@ export function normalizeShareFiles(data) {
     .map((file) => ({
       id: file.id ?? file.file_id ?? file.name ?? file.filename,
       name: file.name || file.filename || "Shared file",
+      type: file.content_type || "File",
       size: file.size ?? file.size_bytes ?? file.bytes ?? null,
       url: file.url || file.download_url || null,
     }))

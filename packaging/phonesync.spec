@@ -24,9 +24,20 @@ hiddenimports = collect_submodules("pymobiledevice3") + [
 
 icon = None
 if sys.platform.startswith("win"):
-    icon = str(ROOT / "assets" / "icon.ico")
+    from importlib.metadata import version
+    import importlib
+    if version("pywin32") != "312":
+        raise SystemExit("Install pywin32 312 before building")
+    for module in ("win32security", "win32api", "pywintypes", "pythoncom", "colorama", "av", "lzfse"):
+        importlib.import_module(module)
+        hiddenimports.append(module)
+    if (ROOT / "assets" / "icon.ico").exists():
+        icon = str(ROOT / "assets" / "icon.ico")
 elif sys.platform == "darwin":
-    icon = str(ROOT / "assets" / "icon.icns")
+    import ioregistry, apple_compress
+    hiddenimports.extend(["ioregistry","apple_compress"])
+    if (ROOT / "assets" / "icon.icns").exists():
+        icon = str(ROOT / "assets" / "icon.icns")
 
 a = Analysis(
     [str(ROOT / "packaging" / "launcher.py")],
