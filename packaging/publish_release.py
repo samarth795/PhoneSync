@@ -39,6 +39,7 @@ SITE_FILES = [
     ("icon.svg", "image/svg+xml"),
     ("dashboard.webp", "image/webp"),
     ("seasons.webp", "image/webp"),
+    ("PhoneSync-Control-Beta-Windows.zip", "application/zip"),
 ]
 
 

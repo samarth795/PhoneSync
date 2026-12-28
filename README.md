@@ -10,8 +10,9 @@ cloud upload.
 ## Download (Windows / Mac app)
 
 [Download PhoneSync](https://getphonesync.pages.dev/) for Windows x64 or Apple Silicon.
-The public downloads are v1.1.1. See [the development build report](REVIEW.md)
-for changes awaiting native testing.
+The public downloads are v1.2.0, with Time Twins, Smart Cleanup,
+Transfer Rehearsal/Recovery, Private Sharing and Safe Undo. See
+[the engineering report](REVIEW.md) for feature details and native-testing notes.
 
 - **Windows:** also install Apple's free **Apple Devices** app (or iTunes)
   from the Microsoft Store for USB. SmartScreen: *More info → Run anyway*.

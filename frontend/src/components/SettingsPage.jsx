@@ -559,7 +559,7 @@ export default function SettingsPage({
             <div className="flex items-center justify-between gap-4">
               <dt className="text-neutral-500 dark:text-neutral-400">App</dt>
               <dd className="font-semibold">
-                Phone<span className="text-[#0a84ff]">Sync</span> v1.1.1
+                Phone<span className="text-[#0a84ff]">Sync</span> v1.2.0
               </dd>
             </div>
             <div className="flex items-center justify-between gap-4">

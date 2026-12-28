@@ -18,12 +18,13 @@ Without it USB detection fails on Windows while Wi-Fi still works.
 Prepare/refresh the Windows wheelhouse with:
   python3 -m pip download --only-binary=:all: --platform win_amd64 \
     --python-version 312 --implementation cp --abi cp312 \
-    -d ~/workspace/phonesync-build/wheels-win -r requirements.txt pywin32==312 colorama av lzfse
+    -d ~/workspace/phonesync-build/wheels-win -r requirements.txt pywin32==312 colorama lzfse
 The Windows build fails loudly if pywin32/colorama are missing.
 """
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -36,10 +37,19 @@ BUILD = Path.home() / "workspace" / "phonesync-build"
 DIST = BUILD / "dist"
 # pymobiledevice3 -> pywin32 on Windows (usbmux imports win32security);
 # typer -> colorama on Windows. Missing either breaks the Windows bundle.
-REQUIRED_WINDOWS_WHEELS = ("pywin32-", "colorama-", "av-", "lzfse-")
+# Proven unused by the AFC/lockdown + app code paths (import-block tested
+# in v1.1.1): pymobiledevice3 declares these for its CLI/remote-tunnel
+# features, which PhoneSync never imports. Keeping them doubled the
+# download from ~62 MB to ~105 MB.
+PRUNE_WHEELS = ("av-", "ipython-", "ipython_pygments_lexers-", "jedi-",
+                "pykdebugparser-", "qh3-", "parso-", "matplotlib-",
+                "matplotlib_inline-")
+PRUNED_PACKAGES = {"av", "ipython", "ipython-pygments-lexers", "jedi",
+                   "pykdebugparser", "qh3", "parso", "matplotlib",
+                   "matplotlib-inline"}
+REQUIRED_WINDOWS_WHEELS = ("pywin32-", "colorama-", "lzfse-")
 REQUIRED_WINDOWS_FILES = (
     "colorama/__init__.py",
-    "av/__init__.py",
     "win32/win32security.pyd",
     "win32/win32api.pyd",
     "win32/lib/pywintypes.py",
@@ -72,6 +82,9 @@ def install_wheels(wheels_dir: Path, site_packages: Path) -> int:
     site_packages.mkdir(parents=True, exist_ok=True)
     count = 0
     for wheel in sorted(wheels_dir.glob("*.whl")):
+        if wheel.name.lower().startswith(PRUNE_WHEELS):
+            log("  prune", wheel.name)
+            continue
         with zipfile.ZipFile(wheel) as zf:
             zf.extractall(site_packages)
         count += 1
@@ -129,6 +142,8 @@ def verify_dependencies(site: Path, windows: bool) -> None:
     while queue:
         text, extra = queue.pop()
         req = Requirement(text)
+        if canonicalize_name(req.name) in PRUNED_PACKAGES:
+            continue  # intentionally pruned, see PRUNE_WHEELS
         if req.marker and not req.marker.evaluate({**target, "extra": extra}):
             continue
         dist = packages.get(canonicalize_name(req.name))
@@ -181,12 +196,18 @@ def extract_runtime(tarball: Path, dest: Path) -> Path:
 def zip_dir(src: Path, out: Path, arc_prefix: str) -> None:
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for path in sorted(src.rglob("*")):
-            if path.is_dir():
+            if path.is_dir() and not path.is_symlink():
                 continue
             info = zipfile.ZipInfo(str(Path(arc_prefix) / path.relative_to(src)))
-            info.external_attr = (path.stat().st_mode & 0xFFFF) << 16
             info.compress_type = zipfile.ZIP_DEFLATED
-            zf.writestr(info, path.read_bytes())
+            if path.is_symlink():
+                # Preserve the link itself; dereferencing duplicates the
+                # 12 MB python binary and breaks code-signature hashes.
+                info.external_attr = 0o120777 << 16
+                zf.writestr(info, os.readlink(path))
+            else:
+                info.external_attr = (path.stat().st_mode & 0xFFFF) << 16
+                zf.writestr(info, path.read_bytes())
 
 
 WINDOWS_LAUNCHER_C = r"""
@@ -279,8 +300,20 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show) {
     STARTUPINFOA si; PROCESS_INFORMATION pi;
     ZeroMemory(&si, sizeof(si)); si.cb = sizeof(si); ZeroMemory(&pi, sizeof(pi));
     si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
-    if (!CreateProcessA(NULL, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) return 1;
+    if (!CreateProcessA(NULL, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        MessageBoxA(NULL, "PhoneSync could not install. Please re-download it from getphonesync.pages.dev",
+                    "PhoneSync", MB_OK | MB_ICONERROR);
+        return 1;
+    }
     WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD extract_code = 1; GetExitCodeProcess(pi.hProcess, &extract_code);
+    char installed_exe[MAX_PATH];
+    snprintf(installed_exe, MAX_PATH, "%s\\PhoneSync.exe", target);
+    if (extract_code != 0 || GetFileAttributesA(installed_exe) == INVALID_FILE_ATTRIBUTES) {
+        MessageBoxA(NULL, "PhoneSync could not install. Please re-download it from getphonesync.pages.dev",
+                    "PhoneSync", MB_OK | MB_ICONERROR);
+        return 1;
+    }
 
     /* Start Menu + Desktop shortcuts via PowerShell WScript.Shell */
     char ps[4096];
@@ -320,8 +353,8 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
   <key>CFBundleName</key><string>PhoneSync</string>
   <key>CFBundleDisplayName</key><string>PhoneSync</string>
   <key>CFBundleIdentifier</key><string>dev.samarth.phonesync</string>
-  <key>CFBundleVersion</key><string>1.1.1</string>
-  <key>CFBundleShortVersionString</key><string>1.1.1</string>
+  <key>CFBundleVersion</key><string>1.2.0</string>
+  <key>CFBundleShortVersionString</key><string>1.2.0</string>
   <key>CFBundleExecutable</key><string>PhoneSync</string>
   <key>CFBundleIconFile</key><string>icon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -352,7 +385,7 @@ def build_windows() -> Path:
     shutil.move(str(runtime), str(stage / "runtime"))
     shutil.rmtree(BUILD / "stage-win" / "runtime-tmp", ignore_errors=True)
     # Trim runtime junk
-    for junk in ("Lib/test", "Lib/idlelib"):
+    for junk in ("Lib/test", "Lib/idlelib", "Lib/tkinter", "tcl"):
         shutil.rmtree(stage / "runtime" / junk, ignore_errors=True)
     require_windows_wheels(BUILD / "wheels-win")
     site = stage / "runtime" / "Lib" / "site-packages"
@@ -441,8 +474,19 @@ def build_mac() -> Path:
     shutil.move(str(runtime), str(contents / "Resources" / "runtime"))
     shutil.rmtree(BUILD / "stage-mac" / "runtime-tmp", ignore_errors=True)
     rt = contents / "Resources" / "runtime"
-    for junk in ("lib/python3.12/test", "lib/python3.12/idlelib"):
+    for junk in ("lib/python3.12/test", "lib/python3.12/idlelib",
+                 "lib/python3.12/tkinter", "lib/tcl8.6", "lib/tk8.6",
+                 "lib/tcl9", "lib/tcl9.0", "lib/tk9.0", "lib/thread3.0.7",
+                 "lib/itcl4.3.9", "lib/libtcl9.0.dylib", "lib/libtcl9tk9.0.dylib"):
         shutil.rmtree(rt / junk, ignore_errors=True)
+    # Keep only the real python3.12 binary. The python/python3 symlinks
+    # get dereferenced into non-executable copies inside the DMG (hfsplus
+    # addall), which silently broke first launch; the C launcher execs
+    # python3.12 directly.
+    for name in ("python", "python3", "python3-config", "python3.12-config",
+                 "pip", "pip3", "pip3.12", "idle3", "idle3.12",
+                 "pydoc3", "pydoc3.12", "2to3", "2to3-3.12"):
+        (rt / "bin" / name).unlink(missing_ok=True)
     site = rt / "lib" / "python3.12" / "site-packages"
     n = install_wheels(BUILD / "wheels-mac", site)
     verify_mac_site_packages(site)
@@ -512,6 +556,8 @@ def build_dmg(app: Path) -> None:
     stage.mkdir()
     shutil.copytree(app, stage / "PhoneSync.app", symlinks=True)
     shutil.copy2(ROOT / "packaging" / "README-macOS.txt", stage / "README.txt")
+    shutil.copy2(ROOT / "packaging" / "README-macOS.txt",
+                 stage / "Open PhoneSync first time.txt")
     subprocess.run(
         [str(hfsplus), str(img), "addall", str(stage)], check=True, capture_output=True
     )
@@ -519,7 +565,17 @@ def build_dmg(app: Path) -> None:
     # which makes macOS say the app "can't be opened". Restore +x in-image
     # for every file that is executable in the staged app.
     for f in stage.rglob("*"):
-        if f.is_file() and not f.is_symlink() and (f.stat().st_mode & 0o111):
+        if not f.is_file():
+            continue
+        # addall dereferences symlinks: a link to an executable lands as a
+        # plain copy, so check the target's mode too, plus Mach-O magic.
+        executable = bool(f.stat().st_mode & 0o111)
+        if not executable:
+            with f.open("rb") as fh:
+                executable = fh.read(4) in (
+                    b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
+                    b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca")
+        if executable:
             rel = "/" + str(f.relative_to(stage))
             subprocess.run(
                 [str(hfsplus), str(img), "chmod", "755", rel],

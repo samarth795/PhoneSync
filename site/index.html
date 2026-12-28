@@ -609,7 +609,7 @@
           <div class="downloads" id="download">
             <a
               class="dl dl-win"
-              href="/download/PhoneSync-Setup.exe?v=1.1.1"
+              href="/download/PhoneSync-Setup.exe?v=1.2.0"
               download
             >
               <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -623,7 +623,7 @@
             </a>
             <a
               class="dl dl-mac"
-              href="/download/PhoneSync.dmg?v=1.1.1"
+              href="/download/PhoneSync.dmg?v=1.2.0"
               download
             >
               <svg viewBox="0 0 384 512" fill="currentColor" aria-hidden="true">
@@ -716,7 +716,7 @@
           />
         </figure>
         <div>
-          <span class="kicker">Development preview</span>
+          <span class="kicker">New in v1.2.0</span>
           <h2>Same day.<br />Different year.</h2>
           <p>
             Time twins finds two images taken years apart on the same calendar
@@ -726,7 +726,7 @@
           <p>
             Review similar shots, check for possible blur, and rehearse a
             transfer before saving. The dashboard shown uses sample data. These
-            tools are in the development build.
+            tools are included in v1.2.0.
           </p>
         </div>
       </section>
@@ -736,17 +736,26 @@
           <div>
             <h3>Windows 10 or 11</h3>
             <p>
-              Run the unsigned installer. If you trust the download, choose
-              SmartScreen <strong>More info → Run anyway</strong>. Install and
-              open Apple Devices for USB access.
+              Run PhoneSync-Setup.exe. Windows SmartScreen may warn because
+              the installer is unsigned: click
+              <strong>More info → Run anyway</strong> (one time). It installs,
+              adds shortcuts and opens in your browser. For USB photos,
+              install Apple's free <strong>Apple Devices</strong> app from
+              the Microsoft Store once and tap Trust on your iPhone.
             </p>
           </div>
           <div>
             <h3>Mac · Apple Silicon</h3>
             <p>
-              Open the DMG and drag PhoneSync to Applications. The app is ad-hoc
-              signed and unnotarized. Right-click → Open, then confirm if you
-              trust it.
+              Open the DMG and drag PhoneSync to
+              <strong>Applications</strong> — don't open it from the DMG.
+              First open, macOS says it "cannot verify" the app because it
+              is unnotarized: click <strong>Done</strong> (not Move to Trash;
+              right-click → Open no longer bypasses this on macOS 15+), then go to
+              <strong>System Settings → Privacy &amp; Security</strong>,
+              scroll to Security and click <strong>Open Anyway</strong>,
+              then Open. One time only; the DMG also contains an
+              "Open PhoneSync first time" guide.
             </p>
           </div>
           <div>
@@ -755,6 +764,27 @@
               Unlock it and tap Trust after connecting by USB. For Wi-Fi, allow
               local network access on a private network and scan the code on
               your computer.
+            </p>
+          </div>
+        </div>
+      </section>
+      <section id="control-beta" class="setup">
+        <h2>Use iPhone from Windows — Control beta</h2>
+        <div class="grid">
+          <div>
+            <h3>Windows Control beta</h3>
+            <p>
+              Experimental, like Apple iPhone Mirroring for Windows:
+              click, drag and type to control your iPhone from your PC.
+              Needs the same Wi-Fi, Bluetooth on, and iPhone Zoom turned on.
+              Unzip and run <strong>START-HERE.bat</strong> first. It may not
+              work on every Bluetooth adapter — this beta will be removed or
+              improved after testing.
+            </p>
+            <p>
+              <a href="/PhoneSync-Control-Beta-Windows.zip" download>
+                <strong>Download Windows Control beta</strong>
+              </a>
             </p>
           </div>
         </div>

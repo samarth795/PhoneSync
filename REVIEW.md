@@ -1,6 +1,6 @@
-# PhoneSync development build
+# PhoneSync v1.2.0 engineering report
 
-Branch `codex/finish-premium-polish` starts at `2b5c492a1e5cd7935056959f17d218d7e46e1fc0` on main, v1.1.1. Public installers are unchanged. No deployment or version bump.
+Branch `codex/finish-premium-polish` starts at `2b5c492a1e5cd7935056959f17d218d7e46e1fc0` on main, v1.1.1. Released as v1.2.0 after native bundle assembly and live download verification; real-device testing remains pending.
 
 ## What changed
 
@@ -9,7 +9,7 @@ Branch `codex/finish-premium-polish` starts at `2b5c492a1e5cd7935056959f17d218d7
 - **Undo** — `actions.js`, `Notices.jsx`, `App.jsx` and Settings offer time-limited undo for supported collection, selection, filter, settings and history changes. Cancelled transfers can resume through Activity. Discard hides a journal record without touching media. Phone deletion is irreversible. The app has no post-save file move or rename command.
 - **Sharing** — `direct_share.py`, `share_service.py`, `SendDialog.jsx` and `UploadPage.jsx` grant an active phone session selected originals, optional motion files or randomized JPGs stripped of embedded metadata. Selection survives starting a session. Original downloads support ranges and check the source and session. Private exports are stills only, capped at 12 and 64 MiB of encoded copies. Visible content can still reveal personal information.
 - **Existing features and design** — Clearer USB states, reduced diagnostic identifiers, transfer counters, focus handling, accessible notifications and responsive comparison and review panels. The grid stays crisp with floating controls. `thumbnails.js` shares one visibility observer and defers requests by 55 ms. Transfer and sharing dialogs load on demand.
-- **Website** — `site/index.html` pairs a large headline and blue Windows and dark Mac buttons with an interactive summer/winter mountain illustration. Includes a synthetic dashboard, light and dark themes, first-open guidance, FAQ, proxy-backed coffee QR and one developer credit. Deployment scripts include both WebP assets. The two direct v1.1.1 download URLs responded HTTP 200. Development features are labelled.
+- **Website** — `site/index.html` pairs a large headline and blue Windows and dark Mac buttons with an interactive summer/winter mountain illustration. Includes a synthetic dashboard, light and dark themes, first-open guidance, FAQ, proxy-backed coffee QR and one developer credit. Deployment scripts include both WebP assets. The direct download URLs are cache-busted for v1.2.0 and verified live after publishing.
 - **Packaging** — `packaging/build_bundles.py`, `launcher.py`, `phonesync.spec` and requirements guard pywin32 312 for CPython 3.12 x64, win32security, win32api, pythoncom, pywintypes, DLLs, .pth/bootstrap, colorama and target dependencies. Keep DLL search handles alive. The portable builder checks wheel metadata against target markers and retains packages. Mac requires ioregistry and apple-compress, executable permissions and ad-hoc signing. No paid Apple or Microsoft signing required.
 
 ## Limits and safety
